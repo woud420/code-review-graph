@@ -11,11 +11,40 @@ import tempfile
 
 from differential import git
 
+# Observed with pinned upstream 7ba9d17 and Jedi 0.20.0. Key exceptions by
+# both endpoints and line so a new result cannot replace an old one by count.
+ROUTER = "code_review_graph/multi_worktree.py::"
+BUILD = "code_review_graph/tools/build.py::"
+STORE = "code_review_graph/graph.py::GraphStore."
+KNOWN_EXTRAS = {
+    (ROUTER + "MultiWorktreeRouter.close", 723, ROUTER + "_Child.stop"),
+    (ROUTER + "MultiWorktreeRouter.handle", 594, ROUTER + "_Child.send"),
+    (BUILD + "_run_postprocess", 475, STORE + "set_metadata"),
+    (BUILD + "_run_postprocess", 479, STORE + "set_metadata"),
+    (BUILD + "_run_postprocess", 481, STORE + "shrink_memory"),
+    (BUILD + "build_or_update_graph", 792, STORE + "set_metadata"),
+    (BUILD + "build_or_update_graph", 798, STORE + "set_metadata"),
+    (BUILD + "build_or_update_graph", 807, STORE + "close"),
+    (BUILD + "build_or_update_graph", 809, "code_review_graph/locking.py::WriteLock.release"),
+}
+
+
+def check_labels(expected, actual):
+    missing = sorted(expected - actual)
+    extra = sorted(actual - expected)
+    print(f"Package enrichment: {len(expected)} reference, {len(actual)} Rust, "
+          f"{len(missing)} missing, {len(extra)} extra", flush=True)
+    assert expected, "reference produced no optional enrichment labels"
+    assert not missing, ("missing enriched call sites or different resolved targets", missing)
+    unexpected = sorted(set(extra) - KNOWN_EXTRAS)
+    assert not unexpected, ("unexpected Rust-only enriched calls", unexpected)
+    return extra
+
 
 def labels(path, repo):
     def relative(qn):
         file, symbol = qn.split("::", 1)
-        return f"{Path(file).relative_to(repo)}::{symbol}"
+        return f"{Path(file).relative_to(repo).as_posix()}::{symbol}"
 
     with sqlite3.connect(path) as db:
         edges = db.execute(
@@ -86,12 +115,7 @@ def compare_package(upstream, native, env, reference):
             )
             assert run.returncode == 0, (run.stdout, run.stderr)
             observations.append(labels(data / "graph.db", repo))
-        expected, actual = observations
-        missing, extra = sorted(expected - actual), sorted(actual - expected)
-        print(f"Package enrichment: {len(expected)} reference, {len(actual)} Rust, "
-              f"{len(missing)} missing, {len(extra)} extra", flush=True)
-        assert expected, "reference produced no optional enrichment labels"
-        assert not missing, ("missing enriched call sites or different resolved targets", missing)
+        extra = check_labels(*observations)
         if extra:
             output = subprocess.run(
                 [sys.executable, "-B", str(Path(__file__).resolve()), str(repo)],
