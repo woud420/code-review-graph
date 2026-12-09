@@ -1,3 +1,4 @@
+mod log;
 use std::collections::BTreeSet;
 
 // NumPy's contiguous float32 reduction uses eight partial sums in 128-value
@@ -26,6 +27,7 @@ struct Graph {
     adjacency: Vec<Vec<(usize, f64)>>,
     groups: Vec<Vec<usize>>,
     k: f64,
+    log: fn(f32) -> f32,
 }
 
 impl Graph {
@@ -61,6 +63,7 @@ impl Graph {
             adjacency,
             groups,
             k: 2.0 / (edges.len() as f64).sqrt(),
+            log: log::kernel(),
         }
     }
 
@@ -92,7 +95,7 @@ impl Graph {
                 g[0] += scale * f64::from(dx);
                 g[1] += scale * f64::from(dy);
                 cost += attraction * f64::from(r2) / (3. * self.k);
-                logs.push(distance.ln());
+                logs.push((self.log)(distance));
             }
             g[0] *= 2.;
             g[1] *= 2.;

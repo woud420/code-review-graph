@@ -25,6 +25,7 @@ RUN apt-get update \
 COPY --from=builder /build/target/release/code-review-graph /build/target/release/crg-daemon /usr/local/bin/
 COPY rust/LICENSE rust/assets/visualization/D3-LICENSE /usr/share/doc/code-review-graph/
 COPY rust/grammar-pack/LICENSE rust/grammar-pack/UPSTREAM.md /usr/share/doc/code-review-graph/grammar-pack/
+COPY rust/vendor/numpy/LICENSE /usr/share/doc/code-review-graph/numpy/
 COPY rust/vendor/tree-sitter-bibtex/LICENSE /usr/share/doc/code-review-graph/bibtex/
 COPY rust/vendor/tree-sitter-embedded-template/LICENSE /usr/share/doc/code-review-graph/embedded-template/
 USER crg:crg

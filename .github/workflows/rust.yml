@@ -44,7 +44,7 @@ jobs:
           asset="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
           tar -czf "$asset" -C target/release code-review-graph crg-daemon crg-render-pr-comment \
             -C "$GITHUB_WORKSPACE/rust" LICENSE assets/visualization/D3-LICENSE grammar-pack/LICENSE \
-            grammar-pack/UPSTREAM.md vendor/tree-sitter-bibtex/LICENSE vendor/tree-sitter-embedded-template/LICENSE
+            grammar-pack/UPSTREAM.md vendor/numpy/LICENSE vendor/tree-sitter-bibtex/LICENSE vendor/tree-sitter-embedded-template/LICENSE
           mkdir "$RUNNER_TEMP/native"
           tar -xzf "$asset" -C "$RUNNER_TEMP/native"
           env PATH="" "$RUNNER_TEMP/native/code-review-graph" --version
