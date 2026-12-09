@@ -1,5 +1,7 @@
-"""Compare every package-scale enrichment label with the ordered upstream resolver."""
+"""Compare the package's enriched graph before and after deferred postprocessing."""
 
+from collections import Counter
+import json
 import os
 from pathlib import Path
 import shutil
@@ -39,6 +41,16 @@ def labels(path, repo):
         return result
 
 
+def call_rows(path):
+    with sqlite3.connect(path) as db:
+        rows = db.execute(
+            "SELECT source_qualified, target_qualified, file_path, line, target_resolution, "
+            "confidence_tier, confidence, extra FROM edges WHERE kind='CALLS'"
+        )
+        return Counter((*row[:-1], json.dumps(json.loads(row[-1] or "{}"), sort_keys=True))
+                       for row in rows)
+
+
 def compare_package(upstream, native, env, reference):
     with tempfile.TemporaryDirectory(prefix="crg-enriched-source-") as tmp:
         base = Path(tmp).resolve()
@@ -49,17 +61,26 @@ def compare_package(upstream, native, env, reference):
         )
         git(repo, "init", "-q")
         ref = reference | {"PYTHONPATH": os.pathsep.join([str(repo), reference["PYTHONPATH"]])}
-        observations = []
-        for label, cmd, settings in (
+        implementations = (
             ("reference", [sys.executable, "-m", "code_review_graph"], ref),
             ("native", [str(native)], env),
-        ):
-            data = base / label
-            run = subprocess.run(
-                [*cmd, "build", "--enrich", "--skip-postprocess", "--repo", str(repo)],
-                cwd=repo, env=settings | {"CRG_DATA_DIR": str(data)},
-                text=True, capture_output=True, timeout=900,
-            )
-            assert run.returncode == 0, (run.stdout, run.stderr)
-            observations.append(labels(data / "graph.db", repo))
-        check_labels(*observations)
+        )
+        for args in (["build", "--enrich", "--skip-postprocess"], ["postprocess"]):
+            observations = []
+            graphs = []
+            for label, cmd, settings in implementations:
+                data = base / label
+                run = subprocess.run(
+                    [*cmd, *args, "--repo", str(repo)],
+                    cwd=repo, env=settings | {"CRG_DATA_DIR": str(data)},
+                    text=True, capture_output=True, timeout=900,
+                )
+                assert run.returncode == 0, (run.stdout, run.stderr)
+                observations.append(labels(data / "graph.db", repo))
+                graphs.append(call_rows(data / "graph.db"))
+            check_labels(*observations)
+            expected, actual = graphs
+            missing, extra = expected - actual, actual - expected
+            assert not (missing or extra), (args, missing.most_common(5), extra.most_common(5))
+            print(f"After {' '.join(args)}, all {actual.total()} stored call rows match, "
+                  "including endpoints, resolution, confidence and evidence.", flush=True)

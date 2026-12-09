@@ -555,6 +555,20 @@ pub fn index_sources(
     } else {
         serde_json::Value::Null
     };
+    if changed && effective_level == postprocess::Level::None {
+        // The private index already knows name-based targets. Upstream exposes
+        // bare endpoints until postprocessing, unless enrichment bound the call.
+        tx.execute_batch(
+            "UPDATE edges SET target_qualified=json_extract(extra,'$.bare_call_target'),
+                extra=json_remove(extra,'$.bare_call_target')
+            WHERE kind='CALLS' AND json_type(extra,'$.bare_call_target')='text'
+            AND file_path IN (SELECT file FROM affected WHERE file GLOB '*.py');
+            UPDATE edges SET source_qualified=json_extract(extra,'$.bare_tested_by_source'),
+                extra=json_remove(extra,'$.bare_tested_by_source')
+            WHERE kind='TESTED_BY' AND json_type(extra,'$.bare_tested_by_source')='text'
+            AND file_path IN (SELECT file FROM affected WHERE file GLOB '*.py')",
+        )?;
+    }
     let mut postprocess = if changed || effective_level != postprocess::Level::None {
         postprocess::process(&tx, effective_level, full)?
     } else {
