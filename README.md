@@ -30,7 +30,7 @@
   <a href="https://github.com/tirth8205/code-review-graph/stargazers"><img src="https://img.shields.io/github/stars/tirth8205/code-review-graph?style=flat-square" alt="Stars"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence"></a>
   <a href="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml"><img src="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml/badge.svg?branch=staging" alt="CI"></a>
-  <a href="https://www.python.org/"><img src="https://img.shields.io/badge/python-3.10%2B-blue.svg?style=flat-square" alt="Python 3.10+"></a>
+  <a href="rust/README.md">Native Rust installation and verification</a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-compatible-green.svg?style=flat-square" alt="MCP"></a>
   <a href="https://code-review-graph.com"><img src="https://img.shields.io/badge/website-code--review--graph.com-blue?style=flat-square" alt="Website"></a>
   <a href="https://discord.gg/3p58KXqGFN"><img src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
@@ -69,10 +69,10 @@ AI coding tools often re-read large parts of a codebase to review a change. `cod
 
 ## Quick Start
 
-Requires Python 3.10+.
+Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS release binaries include the 173 custom grammars from the pinned language pack. [Build cache and offline installation](rust/README.md).
 
 ```bash
-uv tool install code-review-graph      # or: pipx install / pip install code-review-graph
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
 code-review-graph install              # set up the AI coding tools found on this machine
 code-review-graph build                # parse the codebase
 code-review-graph detect-changes --brief  # see what your last change touches
@@ -94,7 +94,7 @@ Undo everything with `code-review-graph uninstall` (preview with `--dry-run`). I
 
 Nothing is written until `install` has listed the files it will change and you have answered its question about instruction files. With no terminal, as when an AI agent runs it, it takes the default answer, yes, and says so; `--no-instructions` skips those files. `install --dry-run` shows each change as a diff and writes nothing. Restart the editor or tool afterwards.
 
-The MCP entry and every hook run the copy of code-review-graph that ran `install`. The MCP entry uses `poetry run` or `uv run` inside a Poetry or uv project, `uvx` when `install` itself ran from `uvx` or `uv tool install`, and otherwise the Python that ran `install`. Hooks name that Python (or `uvx`), and run the `code-review-graph` on PATH if it is gone. After an upgrade, run `install` again.
+The installer registers the native executable that ran `install`. Run `install` again if you move it.
 
 The files `install` writes, such as `.claude/` and `.mcp.json`, stay visible to git in case your team commits them. Until git tracks them, `build` and reviews leave them out, so your first review shows your own change; `install` lists them in `.code-review-graph/install-manifest.json`. `install --gitignore` adds the ones that run created to a marked block in `.gitignore`; `uninstall` removes the block.
 
@@ -157,7 +157,7 @@ Build time scales with repository size; a cold build of a ~3,000-file repository
 <br>
 
 ```bash
-pip install -U code-review-graph     # or: pipx upgrade / uv tool upgrade code-review-graph
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon --force
 code-review-graph doctor             # every copy, MCP entry and hook, and the version each runs
 code-review-graph install --dry-run  # see what changes, then run install
 code-review-graph build              # once: new file types and fixes reach only re-parsed files
@@ -524,7 +524,7 @@ This is a selection. `code-review-graph` with no command lists every command, in
 
 When `detect-changes --base` names a branch, the diff runs against the merge base of that branch and HEAD. Commit hashes and other revisions are used as given. A base git does not know stops with exit code 1 and says how to check it. In a repository with one commit or none, the default base reviews uncommitted and new files instead, and says so.
 
-`visualize --format svg` needs matplotlib, which ships in the `eval` extra (`pip install "code-review-graph[eval]"`). The other export formats need no extra install.
+`visualize --format svg` uses the optional Rust `svg` feature. The other export formats need no extra install.
 
 JSON exports are written inside the local graph data directory, which Git ignores by default. They can contain absolute paths and code-structure metadata, so inspect an export before publishing it.
 
@@ -550,7 +550,7 @@ Both commands print the same panel showing how many tokens the graph saved compa
 | `detect-changes --brief` | Read-only. Queries the existing graph for the current changes and prints the panel. | Most of the time; hooks or `crg-daemon` keep the graph fresh. |
 | `update --brief` | Re-parses the changed files into the graph first, then prints the same panel. | After a rebase, a large change set, or whenever the graph may be stale. |
 
-Add `--verify` to either command to compare the figures with OpenAI's `cl100k_base` tokenizer (needs `pip install tiktoken`). The estimate is within about 1% of real tokens in aggregate; see [`docs/REPRODUCING.md`](docs/REPRODUCING.md#calibration-table).
+Add `--verify` to either command to compare the figures with OpenAI's `cl100k_base` tokenizer (build with `--features tokenizer`). The estimate is within about 1% of real tokens in aggregate; see [`docs/REPRODUCING.md`](docs/REPRODUCING.md#calibration-table).
 
 The same `context_savings` metadata is attached to the JSON responses of the `get_impact_radius`, `get_review_context`, `detect_changes` and `get_architecture_overview` MCP tools.
 
@@ -660,13 +660,8 @@ In git repositories a build reads tracked files plus untracked files git does no
 Optional dependency groups:
 
 ```bash
-pip install "code-review-graph[embeddings]"          # Local vector embeddings (sentence-transformers)
-pip install "code-review-graph[google-embeddings]"   # Google Gemini embeddings
-pip install "code-review-graph[communities]"         # Community detection (igraph)
-pip install "code-review-graph[enrichment]"          # Python call resolution with Jedi (then build --enrich)
-pip install "code-review-graph[eval]"                # Evaluation benchmarks and SVG export (matplotlib)
-pip install "code-review-graph[wiki]"                # ollama client (not used by the current wiki generator)
-pip install "code-review-graph[all]"                 # All optional dependencies
+# From this checkout, build with the optional native integrations you use.
+cargo build --release --locked --features local-embeddings,google-embeddings,tokenizer,svg
 ```
 
 ### Environment Variables
@@ -854,28 +849,6 @@ Start with `code-review-graph doctor`, above all when your AI tool says the grap
 
 More cases, including Windows/WSL, are in [docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md).
 
-### `pip` / `pipx` cannot download `hatchling` (or `Errno 9` / `Bad file descriptor` to PyPI)
-
-<details>
-<summary><strong>How to fix it</strong></summary>
-<br>
-
-Installing from a source tree (for example `pipx install .`) needs build dependencies from PyPI. If you see `Could not find a version that satisfies the requirement hatchling` after connection warnings, the Python in that terminal may not be able to open an HTTPS connection to `pypi.org`. This is seen most often in an editor's integrated terminal, and sometimes with a VPN, firewall or proxy.
-
-1. Run the same command from a terminal outside the editor, such as Terminal.app.
-2. Install from a checkout with [uv](https://docs.astral.sh/uv/), which uses different download machinery:
-
-   ```bash
-   cd /path/to/code-review-graph
-   uv tool install . --force
-   ```
-
-3. For development in a clone, use `uv sync` and `uv run code-review-graph ...`.
-
-To diagnose: `python3 scripts/diagnose_pypi_connectivity.py`. If it prints `FAILED`, the problem is the network environment, not the package name.
-
-</details>
-
 ### Windows: `Invalid JSON: EOF while parsing` or `MCP error -32000: Connection closed`
 
 <details>
@@ -906,11 +879,10 @@ promotion is automatic: a person reviews and merges each one. See
 <br>
 
 ```bash
-git clone https://github.com/tirth8205/code-review-graph.git
+git clone --branch rust-port-proof https://github.com/woud420/code-review-graph.git
 cd code-review-graph
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e ".[dev]"
-pytest
+make check
+make build
 ```
 
 </details>
@@ -919,7 +891,7 @@ pytest
 <summary><strong>Add a built-in language</strong></summary>
 <br>
 
-To add a built-in language, edit `code_review_graph/parser.py`: add the extension to `EXTENSION_TO_LANGUAGE` and node type mappings to `_CLASS_TYPES`, `_FUNCTION_TYPES`, `_IMPORT_TYPES` and `_CALL_TYPES`. Include a test fixture and open a PR. For a language you only need in one repository, use [`languages.toml`](docs/CUSTOM_LANGUAGES.md) instead.
+Register the grammar in `rust/src/parser.rs` and implement its extraction rules in `rust/src/parser/`. Include a test fixture and open a PR. For a language you only need in one repository, use [`languages.toml`](docs/CUSTOM_LANGUAGES.md) instead.
 
 </details>
 
@@ -930,5 +902,5 @@ MIT. See [LICENSE](LICENSE).
 <p align="center">
 <br>
 <a href="https://code-review-graph.com">code-review-graph.com</a><br><br>
-<code>pip install code-review-graph && code-review-graph install</code>
+<code>code-review-graph install</code>
 </p>

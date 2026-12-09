@@ -27,13 +27,15 @@ version under Extensions: it must be new enough for your CLI (see
 
 ### 2. Install the Backend
 
-The extension requires the `code-review-graph` Python CLI to parse your codebase.
+The extension requires the native `code-review-graph` CLI to parse your codebase.
 
 ```bash
-pip install "code-review-graph>=2.4.0"   # or: pipx install "code-review-graph>=2.4.0"
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
 ```
 
-Requires Python 3.10+.
+On Linux and macOS, the Cargo installer builds the full 173-grammar backend. For offline installation or an existing backend, see the [native build instructions](../rust/README.md) and set `codeReviewGraph.cliPath` to that executable.
+
+Cargo builds the CLI with the Rust toolchain specified in the repository.
 
 ### 3. Build Your Graph
 
@@ -89,7 +91,7 @@ use it with CLI 2.4.0.
 ## Requirements
 
 - VS Code 1.85+
-- Python 3.10+ (for the backend CLI)
+- The native CLI on PATH, or its absolute path in `codeReviewGraph.cliPath`
 - A workspace with source code to analyse
 
 ## Links

@@ -1,11 +1,9 @@
-## Install the Backend
+## Install the native backend
 
-code-review-graph needs a Python backend to parse your codebase.
+Choose **Install Now** to build the CLI with Cargo, or run the same command in your terminal.
 
-**Requirements:** Python 3.10+
-
-```bash
-pip install code-review-graph
-# or
-pipx install code-review-graph
+```sh
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
 ```
+
+Open the workspace with the installed binary on PATH or set `codeReviewGraph.cliPath` to its absolute path.

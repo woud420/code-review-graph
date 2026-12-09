@@ -8,7 +8,10 @@ const CLI_TIMEOUT_MS = 60_000;
 // Build, update and embed can take many minutes on a large repository, so
 // they run with no time limit (0 means none).
 const NO_TIMEOUT = 0;
-const INSTALL_TIMEOUT_MS = 120_000;
+const INSTALL_ARGS = [
+    'install', '--locked', '--git', 'https://github.com/woud420/code-review-graph',
+    '--branch', 'rust-port-proof', '--bin', 'code-review-graph', '--bin', 'crg-daemon', 'code-review-graph-rs',
+];
 // How much of the end of watch's stderr to keep for an error message.
 const WATCH_STDERR_TAIL = 2_000;
 
@@ -152,51 +155,17 @@ export class CliWrapper {
         );
     }
 
-    /**
-     * Detect which Python package installer is available on the system.
-     * Checks in preference order: uv, pipx, pip3.
-     */
-    async detectPythonInstaller(): Promise<'uv' | 'pipx' | 'pip' | null> {
-        const candidates: Array<{ bin: string; result: 'uv' | 'pipx' | 'pip' }> = [
-            { bin: 'uv', result: 'uv' },
-            { bin: 'pipx', result: 'pipx' },
-            { bin: 'pip3', result: 'pip' },
-        ];
-
-        for (const { bin, result } of candidates) {
-            try {
-                await execFileAsync(bin, ['--version'], { timeout: 10_000 });
-                return result;
-            } catch {
-                // Not found or errored — try next.
-            }
-        }
-
-        return null;
-    }
-
-    /**
-     * Install the `code-review-graph` package using the specified installer.
-     */
-    async installBackend(installer: 'uv' | 'pipx' | 'pip'): Promise<CliResult> {
-        const commandMap: Record<typeof installer, { bin: string; args: string[] }> = {
-            uv: { bin: 'uv', args: ['pip', 'install', 'code-review-graph'] },
-            pipx: { bin: 'pipx', args: ['install', 'code-review-graph'] },
-            pip: { bin: 'pip3', args: ['install', 'code-review-graph'] },
-        };
-
-        const { bin, args } = commandMap[installer];
-
+    async installBackend(): Promise<CliResult> {
         return vscode.window.withProgress(
             {
                 location: vscode.ProgressLocation.Notification,
-                title: `Code Review Graph: Installing via ${installer}\u2026`,
+                title: 'Code Review Graph: Compiling the native CLI…',
                 cancellable: false,
             },
             async () => {
                 try {
-                    const { stdout, stderr } = await execFileAsync(bin, args, {
-                        timeout: INSTALL_TIMEOUT_MS,
+                    const { stdout, stderr } = await execFileAsync('cargo', INSTALL_ARGS, {
+                        timeout: NO_TIMEOUT,
                     });
                     return { success: true, stdout, stderr };
                 } catch (err: unknown) {
