@@ -101,6 +101,10 @@ impl WriteLock {
             .read(true)
             .write(true)
             .open(dir.join("write.lock"))?;
+        Self::claim(file, wait)
+    }
+
+    fn claim(file: File, wait: bool) -> Result<Self> {
         if wait {
             file.lock()?;
         } else {
@@ -136,9 +140,10 @@ impl Drop for WriteLock {
 #[test]
 fn releasing_a_writer_unlocks_a_description_still_held_by_a_child() -> Result<()> {
     let dir = tempfile::tempdir()?;
-    let writer = WriteLock::acquire(dir.path(), false)?;
+    let file = File::create(dir.path().join("write.lock"))?;
     // A concurrent fork holds the same open file description until exec.
-    let inherited = writer.file.try_clone()?;
+    let inherited = file.try_clone()?;
+    let writer = WriteLock::claim(file, false)?;
     assert!(WriteLock::acquire(dir.path(), false).is_err());
     drop(writer);
     let next = WriteLock::acquire(dir.path(), false)?;
