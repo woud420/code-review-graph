@@ -527,6 +527,7 @@ pub fn dispatch() -> Result<()> {
                         enrichment["resolved"], enrichment["files"]
                     );
                 }
+                log_bare_resolutions(&report.postprocess);
                 match report.postprocess.fts_delta {
                     Some((removed, added)) if removed + added > 0 => eprintln!(
                         "INFO: FTS index delta: {removed} entries removed, {added} indexed"
@@ -622,6 +623,17 @@ fn print_report(repo: Option<&Path>, name: &str, args: serde_json::Value) -> Res
     })?;
     println!("{}", wire::json_text(&data, true));
     Ok(())
+}
+
+fn log_bare_resolutions(post: &canonical::postprocess::Report) {
+    let tests = post.bare_test_sources_resolved;
+    let calls = post.bare_edges_resolved - tests;
+    if calls > 0 {
+        eprintln!("INFO: Resolved {calls} evidence-backed bare CALLS targets");
+    }
+    if tests > 0 {
+        eprintln!("INFO: Resolved {tests} evidence-backed bare TESTED_BY sources");
+    }
 }
 
 fn community_log() {

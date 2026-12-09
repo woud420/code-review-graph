@@ -1,4 +1,4 @@
-"""Compare the package's enriched graph before and after deferred postprocessing."""
+"""Compare call enrichment with deferred and immediate postprocessing."""
 
 from collections import Counter
 import json
@@ -65,9 +65,10 @@ def compare_package(upstream, native, env, reference):
             ("reference", [sys.executable, "-m", "code_review_graph"], ref),
             ("native", [str(native)], env),
         )
-        for args in (["build", "--enrich", "--skip-postprocess"], ["postprocess"]):
+        for args in (["build", "--enrich", "--skip-postprocess"], ["postprocess"], ["build", "--enrich"]):
             observations = []
             graphs = []
+            resolutions = []
             for label, cmd, settings in implementations:
                 data = base / label
                 run = subprocess.run(
@@ -78,7 +79,10 @@ def compare_package(upstream, native, env, reference):
                 assert run.returncode == 0, (run.stdout, run.stderr)
                 observations.append(labels(data / "graph.db", repo))
                 graphs.append(call_rows(data / "graph.db"))
+                resolutions.append([line for line in run.stderr.splitlines()
+                                    if "evidence-backed bare" in line])
             check_labels(*observations)
+            assert resolutions[0] == resolutions[1], (args, resolutions)
             expected, actual = graphs
             missing, extra = expected - actual, actual - expected
             assert not (missing or extra), (args, missing.most_common(5), extra.most_common(5))

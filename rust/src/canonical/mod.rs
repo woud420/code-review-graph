@@ -587,7 +587,7 @@ pub fn index_sources(
     } else {
         serde_json::Value::Null
     };
-    if changed && effective_level == postprocess::Level::None {
+    if changed {
         // The private index already knows name-based targets. Upstream exposes
         // bare endpoints until postprocessing, unless enrichment bound the call.
         tx.execute_batch(
