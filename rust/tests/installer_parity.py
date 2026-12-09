@@ -6,13 +6,16 @@ import json
 import os
 from pathlib import Path
 import shutil
+import shlex
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import tomllib
 
 from mcp_contract import WireClient
-from public_parity import pinned_reference
+import installer_preview
+from public_parity import pinned_reference, run, setup
 
 
 def inventory(root, home):
@@ -169,6 +172,7 @@ def main():
     pinned_reference(source)
     with tempfile.TemporaryDirectory(prefix="crg-install-") as directory:
         base = Path(directory).resolve()
+        preview_controls(base, binary, source)
         for platform in ("claude", "codex"):
             observed = []
             for mode, cmd in [
@@ -209,6 +213,51 @@ def main():
         call([str(binary)], ["readonly", "build", "--repo", str(root)], root, env, False)
         assert not (root / ".code-review-graph/graph.db").exists()
         print("native symlink boundaries and read-only command restrictions verified")
+
+
+def preview_controls(base, binary, source):
+    repo, home = base / "preview repo", base / "preview home"
+    setup(repo)
+    home.mkdir()
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR", "TEMP", "TMP") if key in os.environ}
+    env.update(HOME=str(home), CODEX_HOME=str(home / ".codex"), CRG_HOME=str(home / "registry"),
+               NO_COLOR="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+    ref_env = env | {"PYTHONPATH": str(source), "PYTHONDONTWRITEBYTECODE": "1"}
+    ref = [sys.executable, "-m", "code_review_graph"]
+    assert run([*ref, "build", "-q"], repo, ref_env)["exit"] == 0
+    with sqlite3.connect(repo / ".code-review-graph/graph.db") as db:
+        db.execute("UPDATE metadata SET value='2099-01-01T00:00:00+00:00' WHERE key='last_updated'")
+    for verb, platform in (("install", "claude"), ("init", "codex")):
+        args = [verb, "--dry-run", "--platform", platform]
+        reference, native = run(ref + args, repo, ref_env), run([str(binary), *args], repo, env)
+
+        def audit(candidate, exe):
+            return installer_preview.compare(reference, candidate, platform, repo, source,
+                                             sys.executable, str(exe), ref_env, env)
+
+        observation = audit(native, binary)
+        assert observation["match"], (verb, observation)
+        raw = native["stdout"]
+        for wrong in (
+            dict(native, exit=1), dict(native, stderr="unexpected warning\n"),
+            dict(native, stdout=raw.replace("No files were modified.", "unexpected footer")),
+            dict(native, stdout=raw.replace('"serve"', '"sever"')),
+            dict(native, stdout=raw.replace("hook-update", "unsupported-hook")),
+        ):
+            assert not audit(wrong, binary)["match"], (verb, wrong)
+        if platform == "codex":
+            for old, new in (("readonly status", "build status"), ("~/.codex/hooks.json", "b/hooks.json")):
+                assert not audit(dict(native, stdout=raw.replace(old, new)), binary)["match"]
+        # Keep the preview text consistent with the selected executable, then break its behavior.
+        broken = base / ("broken-" + verb)
+        script = "#!/bin/sh\n"
+        if platform == "codex":
+            script += f'[ "$1" = serve ] && exec {shlex.quote(str(binary))} "$@"\n'
+        broken.write_text(script + "exit 17\n", encoding="utf-8")
+        broken.chmod(0o755)
+        result = audit(dict(native, stdout=raw.replace(str(binary), str(broken))), broken)
+        assert not result["match"] and "error" in result, (verb, result)
+    print("printed installer commands exercised; broken MCP, helper, flags, paths, output and exit status rejected")
 
 
 if __name__ == "__main__":

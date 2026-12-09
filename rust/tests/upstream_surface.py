@@ -12,6 +12,7 @@ import tempfile
 
 from differential import git
 from public_parity import pinned_reference, run
+import installer_preview
 
 SUITE_HASH = "801e7da0015e85b797927d57d301bafcfc3a828bc6bf3acabb1d396ec2e53103"
 
@@ -48,6 +49,10 @@ def main():
     reference = Path(sys.executable).parent / "code-review-graph"
     if not reference.is_file():
         raise RuntimeError("install the pinned Python console script in the oracle's environment")
+    with reference.open() as entrypoint:
+        interpreter = entrypoint.readline().rstrip("\r\n").removeprefix("#!")
+    if not Path(interpreter).is_absolute() or Path(interpreter).parent != reference.parent or not Path(interpreter).samefile(sys.executable):
+        raise RuntimeError("the installed console script must use the pinned oracle environment")
     commands = dict(upstream.INVOCATIONS)
     for case in upstream.FLAG_BEHAVIOUR:
         baseline, flagged, _ = case.values
@@ -95,7 +100,13 @@ def main():
         for label,argv in commands.items():
             wanted=observed(py,argv)
             native_result=observed(native,argv)
-            if wanted == native_result:
+            launcher = None
+            if label in ("install", "init"):
+                platform = argv[argv.index("--platform") + 1]
+                launcher = installer_preview.compare(wanted, native_result, platform, repo, source, interpreter,
+                                                    native[0], env | {"PYTHONPATH": str(source)}, env)
+                outcome = "verified native launcher" if launcher["match"] else "different"
+            elif wanted == native_result:
                 outcome = "match"
             elif wanted != observed(py,argv):
                 outcome = "unstable reference"
@@ -110,9 +121,11 @@ def main():
                             outcome = "matched observed reference ordering"
                             break
             observations[label]={"outcome":outcome,"argv":argv,"reference":wanted,"native":native_result}
+            if launcher is not None:
+                observations[label]["launcher_comparison"] = launcher
     args.report.parent.mkdir(parents=True,exist_ok=True)
     args.report.write_text(json.dumps(observations,indent=2,ensure_ascii=False)+"\n")
-    for outcome in ("match","matched observed reference ordering","different","unstable reference"):
+    for outcome in ("match","verified native launcher","matched observed reference ordering","different","unstable reference"):
         names=[name for name,r in observations.items() if r["outcome"]==outcome]
         print(f"{outcome}: {len(names)}"+("" if outcome=="match" else " "+", ".join(names)))
     return int(any(r["outcome"] in ("different","unstable reference") for r in observations.values()))

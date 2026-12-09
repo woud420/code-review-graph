@@ -319,6 +319,7 @@ pub(super) fn run(opts: Options) -> Result<()> {
         if claude {
             client_assets::hook_settings(
                 &mut plan,
+                (&root, &home),
                 &root,
                 ".claude/settings.json",
                 asset!("claude/settings.json"),
@@ -329,6 +330,7 @@ pub(super) fn run(opts: Options) -> Result<()> {
         if use_codex {
             client_assets::hook_settings(
                 &mut plan,
+                (&root, &home),
                 &codex,
                 "hooks.json",
                 asset!("codex/hooks.json"),

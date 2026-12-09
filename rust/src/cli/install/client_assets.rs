@@ -165,6 +165,7 @@ fn merge_flat(before: &str, template: &str) -> Result<String> {
 
 pub(super) fn hook_settings(
     plan: &mut Plan,
+    scope: (&Path, &Path),
     base: &Path,
     file: &str,
     template: &str,
@@ -215,10 +216,11 @@ pub(super) fn hook_settings(
         }
         text
     };
+    let shown = super::plan::display_path(&base.join(file), scope.0, scope.1);
     if !original.trim().is_empty() {
-        plan.backup(base, file, &original)?;
+        plan.backup(base, file, &shown, &original)?;
     }
-    plan.edit(base, file, file.into(), false, |_| Ok(next))?;
+    plan.edit(base, file, shown, false, |_| Ok(next))?;
     Ok(true)
 }
 fn shell_quote(value: &Path) -> String {
@@ -309,7 +311,7 @@ pub(super) fn hooks(
         }
         let escaped_home = serde_json::to_string(home)?;
         let template = template.replace("__CRG_HOME__", &escaped_home[1..escaped_home.len() - 1]);
-        if !hook_settings(plan, base, file, &template, binary, flat)? {
+        if !hook_settings(plan, (root, home), base, file, &template, binary, flat)? {
             continue;
         }
         let prefix = if platform == "gemini-cli" {

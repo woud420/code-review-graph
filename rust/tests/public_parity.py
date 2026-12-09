@@ -18,6 +18,7 @@ import tempfile
 
 from differential import UPSTREAM_REV, git, verify_source
 from mcp_contract import QUERY_CASES, REVIEW_CASES, inspect
+import installer_preview
 
 CONTRACT_DIGEST = "a81e00d61eab717061a2be38cfbc29ea15d237ecb95475c0076924d6ed275f65"
 FILES = {
@@ -364,8 +365,14 @@ def capture(args, temp):
     compare_group(result, "database-upgrade", adopted, adopt_graph(candidate, repo, candidate_env), cli=True)
     reference_witnesses(a, seeded_exact, wire, inventory)
     reset(saved)
-    compare_group(result, "python-database", seeded_exact,
-                  saved_graph(candidate, repo, candidate_env, args.cutover), cli=True)
+    native_saved = saved_graph(candidate, repo, candidate_env, args.cutover)
+    compare_group(result, "python-database", seeded_exact, native_saved, cli=True)
+    if args.cutover:
+        for case, platform in (("install/cli", "claude"), ("init/cli", "codex")):
+            record = result.checks["python-database/" + case]
+            audit = installer_preview.compare(seeded_exact[case], native_saved[case], platform, repo, source,
+                                             args.python, candidate[0], env, candidate_env)
+            record.update(match=audit["match"], launcher_comparison=audit)
     reset(saved)
     try:
         candidate_wire, candidate_inventory = inspect(candidate, repo, candidate_env, inventory["prompts"],
@@ -495,7 +502,9 @@ def main():
         groups.setdefault(group, []).append((name, case["match"]))
     for group, rows in groups.items():
         failed = [n for n, ok in rows if not ok]
-        print(f"{group}: {len(rows)-len(failed)}/{len(rows)} exact matches")
+        launchers = sum(ok and "launcher_comparison" in result.checks[name] for name, ok in rows)
+        description = f"matches ({launchers} verified native launchers)" if launchers else "exact matches"
+        print(f"{group}: {len(rows)-len(failed)}/{len(rows)} {description}")
         if failed:
             print("  mismatch: " + ", ".join(failed[:4]) + (" ..." if len(failed) > 4 else ""))
     mismatches = sum(not check["match"] for name, check in result.checks.items() if not name.startswith("untested/"))

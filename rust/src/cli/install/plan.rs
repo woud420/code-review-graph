@@ -14,6 +14,16 @@ pub(super) struct Change {
     pub mode: Option<u32>,
 }
 
+pub(super) fn display_path(path: &Path, root: &Path, home: &Path) -> String {
+    if let Ok(relative) = path.strip_prefix(root) {
+        relative.display().to_string()
+    } else if let Ok(relative) = path.strip_prefix(home) {
+        format!("~/{}", relative.display())
+    } else {
+        path.display().to_string()
+    }
+}
+
 pub(super) fn read(base: &Path, relative: &Path) -> Result<Option<String>> {
     ensure!(
         relative
@@ -48,12 +58,14 @@ impl Plan {
         }
         read(base, Path::new(file))
     }
-    pub fn backup(&mut self, base: &Path, file: &str, text: &str) -> Result<()> {
+    pub fn backup(&mut self, base: &Path, file: &str, shown: &str, text: &str) -> Result<()> {
         let backup = format!("{file}.bak");
         if self.current(base, &backup)?.is_some() {
             return Ok(());
         }
-        self.edit(base, &backup, backup.clone(), false, |_| Ok(text.into()))?;
+        self.edit(base, &backup, format!("{shown}.bak"), false, |_| {
+            Ok(text.into())
+        })?;
         #[cfg(unix)]
         if let Some(change) = self.0.iter_mut().find(|c| c.path == base.join(&backup))
             && let Ok(meta) = base.join(file).symlink_metadata()
@@ -152,7 +164,12 @@ impl Plan {
             if c.after.is_none() {
                 diff = diff.replacen(&format!("+++ b/{}", c.shown), "+++ /dev/null", 1);
             }
-            if c.shown.starts_with("~/") {
+            if c.shown.starts_with("~/") || Path::new(&c.shown).is_absolute() {
+                diff = diff.replacen(
+                    &format!("--- a/{}", c.shown),
+                    &format!("--- {}", c.shown),
+                    1,
+                );
                 diff = diff.replacen(
                     &format!("+++ b/{}", c.shown),
                     &format!("+++ {}", c.shown),

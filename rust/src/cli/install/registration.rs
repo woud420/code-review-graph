@@ -170,13 +170,7 @@ pub(super) fn bind(
     dry: bool,
 ) -> Result<bool> {
     let path = s.root.join(s.path);
-    let shown = if let Ok(rel) = path.strip_prefix(root) {
-        rel.display().to_string()
-    } else if let Ok(rel) = path.strip_prefix(home) {
-        format!("~/{}", rel.display())
-    } else {
-        path.display().to_string()
-    };
+    let shown = super::plan::display_path(&path, root, home);
     let mut configured = true;
     ensure!(
         !s.root.is_symlink(),
