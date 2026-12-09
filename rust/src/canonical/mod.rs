@@ -84,7 +84,10 @@ pub fn ensure_writable(path: &Path) -> Result<()> {
     Ok(())
 }
 
-struct WriteLock(File);
+struct WriteLock {
+    file: File,
+    owner: u32,
+}
 
 pub fn lock_for_review(db: &Path) -> Result<impl Drop> {
     WriteLock::acquire(db.parent().context("missing graph directory")?, true)
@@ -92,7 +95,7 @@ pub fn lock_for_review(db: &Path) -> Result<impl Drop> {
 
 impl WriteLock {
     fn acquire(dir: &Path, wait: bool) -> Result<Self> {
-        let mut file = File::options()
+        let file = File::options()
             .create(true)
             .truncate(false)
             .read(true)
@@ -109,16 +112,40 @@ impl WriteLock {
                 Err(std::fs::TryLockError::Error(error)) => return Err(error.into()),
             }
         }
-        file.set_len(0)?;
-        write!(file, "{}", std::process::id())?;
-        Ok(Self(file))
+        let mut lock = Self {
+            file,
+            owner: std::process::id(),
+        };
+        lock.file.set_len(0)?;
+        write!(lock.file, "{}", lock.owner)?;
+        Ok(lock)
     }
 }
 
 impl Drop for WriteLock {
     fn drop(&mut self) {
-        let _ = self.0.set_len(0);
+        if self.owner == std::process::id() {
+            let _ = self.file.set_len(0);
+            // A fork can retain this open file description until its child execs.
+            let _ = self.file.unlock();
+        }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn releasing_a_writer_unlocks_a_description_still_held_by_a_child() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let writer = WriteLock::acquire(dir.path(), false)?;
+    // A concurrent fork holds the same open file description until exec.
+    let inherited = writer.file.try_clone()?;
+    assert!(WriteLock::acquire(dir.path(), false).is_err());
+    drop(writer);
+    let next = WriteLock::acquire(dir.path(), false)?;
+    drop(inherited);
+    assert!(WriteLock::acquire(dir.path(), false).is_err());
+    drop(next);
+    Ok(())
 }
 
 fn metadata(db: &Connection, key: &str) -> Result<Option<String>> {
