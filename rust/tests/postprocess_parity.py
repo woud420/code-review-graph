@@ -4,6 +4,7 @@ import argparse
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 from contextlib import closing
 from pathlib import Path
@@ -47,8 +48,30 @@ def snapshot(db):
         }
 
 
+def deferred(source, binary, root):
+    repo = root / "deferred"
+    new_repo(repo, {
+        "data.py": "def helper(): pass\n",
+        "test_app.py": "import data\n\ndef test_wrapper(helper=data.helper): return helper()\n",
+    })
+    outputs = []
+    for label, cli in [("reference", [sys.executable, "-m", "code_review_graph"]), ("native", [str(binary)])]:
+        env = {**os.environ, "PYTHONPATH": str(source), "CRG_DATA_DIR": str(root / ("raw-" + label))}
+        def invoke(*args):
+            return subprocess.run([*cli, *args, "--repo", str(repo)], env=env, cwd=repo, timeout=60,
+                                  check=True, text=True, capture_output=True)
+        invoke("build", "--skip-postprocess")
+        sessions = [invoke("postprocess") for _ in range(2)]
+        outputs.append([(r.stdout, r.stderr) for r in sessions])
+    equal("deferred standalone first and repeated postprocess output", outputs[1], outputs[0])
+    assert "Resolved 1 evidence-backed bare CALLS targets" in outputs[0][0][1]
+    assert "Resolved 1 evidence-backed bare TESTED_BY sources" in outputs[0][0][1]
+    assert "evidence-backed" not in outputs[0][1][1]
+
+
 def run(source, binary, root):
     build, _ = load_reference(source)
+    deferred(source, binary, root)
     repo = root / "fixture"
     new_repo(repo, FILES)
     db = repo / ".code-review-graph" / "graph.db"

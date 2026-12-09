@@ -37,6 +37,8 @@ pub struct Report {
     pub aop: aop::Summary,
     pub timing: std::collections::BTreeMap<String, f64>,
     pub bare_edges_resolved: usize,
+    #[serde(skip)]
+    pub bare_test_sources_resolved: usize,
     pub cpp_scoped_edges_resolved: usize,
     pub signatures_computed: usize,
     pub fts_indexed: usize,
@@ -83,7 +85,7 @@ fn edges(tx: &rusqlite::Connection) -> Result<Vec<Edge>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<usize> {
+fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> {
     let mut names: HashMap<&str, Vec<&Node>> = HashMap::new();
     for node in nodes {
         if node.kind != "File" {
@@ -107,10 +109,20 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<usize> {
             imports.entry(file).or_default().insert(target);
         }
     }
-    let mut updated = 0;
-    for (kind, endpoint, raw_key) in [
-        ("CALLS", "target_qualified", "bare_call_target"),
-        ("TESTED_BY", "source_qualified", "bare_tested_by_source"),
+    let (mut call_targets, mut test_sources) = (0, 0);
+    for (kind, endpoint, raw_key, updated) in [
+        (
+            "CALLS",
+            "target_qualified",
+            "bare_call_target",
+            &mut call_targets,
+        ),
+        (
+            "TESTED_BY",
+            "source_qualified",
+            "bare_tested_by_source",
+            &mut test_sources,
+        ),
     ] {
         let query = format!(
             "SELECT id,{endpoint},file_path,extra,CASE kind WHEN 'CALLS' THEN source_qualified ELSE target_qualified END FROM edges WHERE kind=? AND instr({endpoint},'::')=0 ORDER BY id"
@@ -251,7 +263,7 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<usize> {
             extra[raw_key] = Value::String(name.clone());
             if matches.len() == 1 {
                 write.execute(params![matches.first().unwrap(), extra.to_string(), id])?;
-                updated += 1;
+                *updated += 1;
             } else {
                 extra["ambiguous_target_count"] = Value::from(matches.len());
                 extra["ambiguous_targets_truncated"] = Value::from(matches.len() > 20);
@@ -261,7 +273,7 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<usize> {
             }
         }
     }
-    Ok(updated)
+    Ok((call_targets, test_sources))
 }
 
 pub fn process(tx: &Transaction<'_>, level: Level, full: bool) -> Result<Report> {
@@ -330,7 +342,9 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
         AND NOT EXISTS (SELECT 1 FROM nodes WHERE qualified_name=edges.target_qualified)",
     )?;
     if stages.resolve {
-        report.bare_edges_resolved = resolve_bare(tx, &entities)?;
+        let (call_targets, test_sources) = resolve_bare(tx, &entities)?;
+        report.bare_edges_resolved = call_targets + test_sources;
+        report.bare_test_sources_resolved = test_sources;
         report.cpp_scoped_edges_resolved = cpp::scoped_calls(tx, &entities)?;
     }
     rust::settle_claims(tx)?;
@@ -481,7 +495,9 @@ mod tests {
             ('TESTED_BY','run','test.py::test_run','test.py',0),
             ('CALLS','external.py','run','external.py',0)",
         )?;
-        assert_eq!(process(&tx, Level::Minimal, true)?.bare_edges_resolved, 2);
+        let report = process(&tx, Level::Minimal, true)?;
+        assert_eq!(report.bare_edges_resolved, 2);
+        assert_eq!(report.bare_test_sources_resolved, 1);
         let rows = tx
             .prepare(
                 "SELECT kind,source_qualified,target_qualified,confidence_tier FROM edges

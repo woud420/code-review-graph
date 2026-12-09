@@ -228,6 +228,16 @@ pub(in crate::cli) fn postprocess(
     if verbose && result.new_db {
         eprintln!("INFO: Created graph database (schema v15).");
     }
+    if verbose {
+        let tests = post.bare_test_sources_resolved;
+        let calls = post.bare_edges_resolved - tests;
+        if calls > 0 {
+            eprintln!("INFO: Resolved {calls} evidence-backed bare CALLS targets");
+        }
+        if tests > 0 {
+            eprintln!("INFO: Resolved {tests} evidence-backed bare TESTED_BY sources");
+        }
+    }
     if included("fts") {
         report["fts_indexed"] = post.fts_indexed.into();
         if verbose {
