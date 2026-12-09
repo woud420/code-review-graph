@@ -1,3 +1,5 @@
+> 이 번역은 업스트림 Python 버전을 기준으로 합니다. 이 브랜치의 Rust 버전 설치 방법은 [네이티브 가이드](rust/README.md)를 참고하세요.
+
 <h1 align="center">code-review-graph</h1>
 
 <p align="center">

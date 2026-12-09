@@ -6,7 +6,11 @@ use std::fs;
 
 #[test]
 fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Result<()> {
-    for (index_version, legacy_cache) in [("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6)] {
+    let mut versions = vec![("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6)];
+    if cfg!(crg_full_grammars) {
+        versions.push(("5", 7));
+    }
+    for (index_version, legacy_cache) in versions {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let db = root.join(".code-review-graph/graph.db");

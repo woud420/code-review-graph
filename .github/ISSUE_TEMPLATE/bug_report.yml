@@ -14,7 +14,7 @@ body:
     attributes:
       label: code-review-graph version
       description: >-
-        Output of `pip show code-review-graph` (or of `code-review-graph --version`).
+        Output of `code-review-graph --version`.
       placeholder: "2.4.0"
     validations:
       required: true
@@ -30,11 +30,11 @@ body:
     validations:
       required: true
   - type: input
-    id: python-version
+    id: installation-method
     attributes:
-      label: Python version
-      description: Output of `python --version`. Python 3.10+ is required.
-      placeholder: "3.12.4"
+      label: Installation method
+      description: How did you install the binary? For a local build, include the Cargo features and Rust toolchain.
+      placeholder: "Downloaded Linux CI artifact"
     validations:
       required: true
   - type: dropdown

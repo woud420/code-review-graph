@@ -194,7 +194,7 @@ fn graph(conn: &Connection) -> Result<Value> {
     let counts = store::Counts::read(conn)?;
     let count = |sql| conn.query_row(sql, [], |r| r.get::<_, i64>(0));
     Ok(
-        json!({"nodes":counts.nodes(),"edges":counts.edges(),"files":counts.files(),"languages":&counts.languages[..counts.languages.len().min(20)],"communities":count("SELECT count(*) FROM communities")?,"community_detector":store::metadata(conn,"community_detector")?,"igraph_installed":false,"flows":count("SELECT count(*) FROM flows")?,"last_updated":counts.updated,"build_type":store::metadata(conn,"last_build_type")?,"version":"2.4.0","schema_version":store::metadata(conn,"schema_version")?.and_then(|s|s.parse::<i64>().ok())}),
+        json!({"nodes":counts.nodes(),"edges":counts.edges(),"files":counts.files(),"languages":&counts.languages[..counts.languages.len().min(20)],"communities":count("SELECT count(*) FROM communities")?,"community_detector":store::metadata(conn,"community_detector")?,"igraph_installed":code_review_graph_rs::canonical::postprocess::igraph_available(),"flows":count("SELECT count(*) FROM flows")?,"last_updated":counts.updated,"build_type":store::metadata(conn,"last_build_type")?,"version":"2.4.0","schema_version":store::metadata(conn,"schema_version")?.and_then(|s|s.parse::<i64>().ok())}),
     )
 }
 pub(super) fn build(

@@ -45,7 +45,6 @@ fn full_resolvers(
     report["temporal_resolution"] = json!(post.temporal);
     report["hcl_resolution"] = json!({"files_indexed":files("hcl")?,"references_resolved":post.hcl.references_resolved,"imports_resolved":post.hcl.imports_resolved});
     report["scoped_resolution"] = json!({"files_indexed":files("rust")?+files("php")?+files("csharp")?,"calls_resolved":count("SELECT count(*) FROM edges WHERE kind='CALLS' AND json_type(extra,'$.scoped_resolved') IS NOT NULL")?});
-    report["jedi_enrichment"] = json!({"skipped":true,"reason":"not requested"});
     Ok(())
 }
 
@@ -64,6 +63,7 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
     let db_path = store::database(root, None);
     let sources = canonical::Sources::Build {
         quiet: false,
+        enrich: None,
         follow: None,
         base: args["base"].as_str(),
         recurse_submodules: args["recurse_submodules"].as_bool(),
@@ -142,6 +142,9 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
                 Value::Null
             };
         }
+    }
+    if result.full || report.get("jedi_enrichment").is_some() {
+        report["jedi_enrichment"] = result.jedi_enrichment;
     }
     if let Some(event) = &result.postprocess.event {
         report["event_resolution"] = json!(event);
@@ -237,9 +240,7 @@ pub(in crate::cli) fn postprocess(
     if included("communities") {
         report["communities_detected"] = post.communities_detected.into();
         if verbose {
-            eprintln!(
-                "INFO: Tip: pip install \"code-review-graph[communities]\" for finer communities (grouping by file for now)."
-            );
+            crate::cli::community_log();
         }
     }
     let mut warnings = refresh_result(&mut report, &result.embeddings, args, verbose);
@@ -362,9 +363,7 @@ pub(in crate::cli) fn forget_cli(
                 None => eprintln!("INFO: FTS index rebuilt: {} rows indexed", post.fts_indexed),
                 _ => {}
             }
-            eprintln!(
-                "INFO: Tip: pip install \"code-review-graph[communities]\" for finer communities (grouping by file for now)."
-            );
+            crate::cli::community_log();
         }
     }
     Ok(())

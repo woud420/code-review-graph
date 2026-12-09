@@ -1,5 +1,7 @@
 # Documentation Index
 
+- [Native installation and verification](../rust/README.md) covers Cargo builds, optional features, supported model formats and the pinned Python comparison.
+
 - [USAGE.md](USAGE.md): install, configure, and use the CLI and MCP tools
 - [COMMANDS.md](COMMANDS.md): reference for the CLI commands and their exit codes, the 30 MCP tools, 5 MCP prompts, and skills
 - [FAQ.md](FAQ.md): how it compares to LSP, RAG, grep, and similar tools; when not to use it

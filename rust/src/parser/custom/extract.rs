@@ -150,8 +150,7 @@ impl Language {
                     "Function"
                 };
                 let property = |kinds: &[&str]| {
-                    children(n)
-                        .into_iter()
+                    n.children(&mut n.walk())
                         .find(|v| kinds.contains(&v.kind()))
                         .map(|v| text(v, s).to_owned())
                 };

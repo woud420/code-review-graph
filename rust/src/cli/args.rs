@@ -74,6 +74,11 @@ pub enum Command {
     #[command(hide = true)]
     HookStatus,
     #[command(hide = true)]
+    HookMessage {
+        #[arg(long)]
+        gemini: bool,
+    },
+    #[command(hide = true)]
     Enrich,
     /// List registered repositories.
     Repos,

@@ -13,6 +13,18 @@ use std::{
 mod enrich;
 pub(in crate::cli) use enrich::search_hook;
 
+pub(in crate::cli) fn message(gemini: bool) -> Result<()> {
+    let mut message = String::new();
+    std::io::stdin().read_to_string(&mut message)?;
+    let response = if gemini {
+        json!({"systemMessage": message, "suppressOutput": true})
+    } else {
+        json!({"message": message, "passed": true})
+    };
+    println!("{}", crate::cli::wire::json_text(&response, false));
+    Ok(())
+}
+
 fn payload() -> Option<Value> {
     let mut bytes = Vec::new();
     std::io::stdin().read_to_end(&mut bytes).ok()?;

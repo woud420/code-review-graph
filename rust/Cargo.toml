@@ -7,7 +7,7 @@ default-run = "code-review-graph"
 license = "MIT"
 description = "Local incremental code graph with SQLite-backed caller queries"
 repository = "https://github.com/woud420/code-review-graph"
-include = ["build.rs", "vendor/**", "src/**", "assets/**", "tests/*.rs", "Cargo.toml", "LICENSE", "README.md"]
+include = ["build.rs", "grammar-pack/**", "vendor/**", "src/**", "assets/**", "tests/*.rs", "Cargo.toml", "LICENSE", "README.md"]
 
 [[bin]]
 name = "code-review-graph"
@@ -19,14 +19,25 @@ path = "src/main.rs"
 
 [[bin]]
 name = "crg-daemon"
-path = "src/daemon_main.rs"
+path = "src/daemon/main.rs"
+
+[[bin]]
+name = "crg-render-pr-comment"
+path = "src/pr_comment/main.rs"
 
 [features]
 google-embeddings = []
-svg = []
+leiden = []
+local-embeddings = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers", "dep:tokenizers"]
+svg = ["dep:lbfgsb"]
 tokenizer = ["dep:tiktoken-rs"]
 
 [dependencies]
+lbfgsb = { version = "=0.1.1", optional = true }
+candle-core = { version = "=0.11.1", optional = true }
+candle-nn = { version = "=0.11.1", optional = true }
+candle-transformers = { version = "=0.11.1", optional = true }
+tokenizers = { version = "=0.22.2", default-features = false, features = ["fancy-regex"], optional = true }
 tiktoken-rs = { version = "0.12.1", optional = true }
 anyhow = "1"
 blake3 = "1"
@@ -97,4 +108,5 @@ serde_yaml_ng = "0.10"
 tree-sitter-powershell = "0.26.6"
 
 [build-dependencies]
+pkg-config = "0.3"
 cc = "1.2"

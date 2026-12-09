@@ -1,3 +1,5 @@
+> 此译文介绍上游 Python 版本。安装本分支的 Rust 版本请参阅[原生版本指南](rust/README.md)。
+
 <h1 align="center">code-review-graph</h1>
 
 <p align="center">

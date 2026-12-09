@@ -61,7 +61,7 @@ def main():
         # Font discovery emits platform-specific, one-time logs on a fresh cache.
         warm = run([sys.executable, "-c", "import matplotlib.font_manager, networkx"], folder, pyenv)
         assert warm["exit"] == 0, warm
-        for n in (1, 4, 100, 101, 501):
+        for n in (1, 4, 100, 101, 500, 501):
             repo = folder / f"n{n}"
             functions = [f"def f{i}(): return " + (f"f{i-1}()" if i else "0") for i in range(n-1)]
             new_repo(repo, {"entry.py":"\n".join(functions)+"\n"})
@@ -86,9 +86,7 @@ def main():
             assert len(xy1) == len(xy2) == n
             assert len(text1) == (n if n<=100 else 0), (n,text1)
             delta = max(abs(a-b) for u,v in zip(xy1,xy2) for a,b in zip(u,v))
-            # The force solver uses the same seeded positions below 500 nodes. Normalize away canvas margins.
-            if n < 500:
-                assert delta < 0.001, (n,delta)
+            assert delta < 0.001, (n,delta)
             print(f"{n} nodes: {e1} arrows, {len(text1)} labels, matching colors; max normalized coordinate difference {delta:.6g}")
 
 

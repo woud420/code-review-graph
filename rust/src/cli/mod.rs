@@ -117,6 +117,7 @@ pub fn dispatch() -> Result<()> {
         }
         Command::HookUpdate { existing_only } => hooks::update(existing_only),
         Command::HookStatus => hooks::status(),
+        Command::HookMessage { gemini } => hooks::message(gemini),
         Command::Enrich => hooks::search_hook(),
         Command::Repos => registry::print(),
         Command::Register { path, alias } => registry::register(&path, alias),
@@ -461,6 +462,7 @@ pub fn dispatch() -> Result<()> {
                 refresh,
                 canonical::Sources::Build {
                     quiet: args.quiet,
+                    enrich: args.enrich.then_some(true),
                     follow: args.links.explicit(),
                     base,
                     recurse_submodules: None,
@@ -516,16 +518,14 @@ pub fn dispatch() -> Result<()> {
                         eprintln!("INFO: Progress: {total}/{total} files parsed");
                     }
                 }
-                let enrich = std::env::var("CRG_DISABLE_ENRICHMENT").as_deref() != Ok("1")
-                    && (args.enrich
-                        || std::env::var("CRG_ENABLE_ENRICHMENT").as_deref() == Ok("1"));
-                let reparsed_python = report
-                    .changed_files
-                    .iter()
-                    .chain(&report.dependent_files)
-                    .any(|f| f.ends_with(".py") && root.join(f).is_file());
-                if enrich && (report.full || reparsed_python) {
+                let enrichment = &report.jedi_enrichment;
+                if enrichment["reason"] == "jedi not installed" {
                     eprintln!("INFO: Jedi not installed, skipping Python enrichment");
+                } else if enrichment["resolved"].as_u64().unwrap_or(0) > 0 {
+                    eprintln!(
+                        "INFO: Jedi enrichment: resolved {} calls in {} files",
+                        enrichment["resolved"], enrichment["files"]
+                    );
                 }
                 match report.postprocess.fts_delta {
                     Some((removed, added)) if removed + added > 0 => eprintln!(
@@ -542,9 +542,7 @@ pub fn dispatch() -> Result<()> {
                     _ => {}
                 }
                 if level == Level::Full && report.postprocess.communities_detected > 0 {
-                    eprintln!(
-                        "INFO: Tip: pip install \"code-review-graph[communities]\" for finer communities (grouping by file for now)."
-                    );
+                    community_log();
                 }
                 if full {
                     println!(
@@ -624,4 +622,14 @@ fn print_report(repo: Option<&Path>, name: &str, args: serde_json::Value) -> Res
     })?;
     println!("{}", wire::json_text(&data, true));
     Ok(())
+}
+
+fn community_log() {
+    if code_review_graph_rs::canonical::postprocess::igraph_available() {
+        eprintln!("INFO: Detecting communities with Leiden algorithm (igraph)");
+    } else {
+        eprintln!(
+            "INFO: Tip: pip install \"code-review-graph[communities]\" for finer communities (grouping by file for now)."
+        );
+    }
 }

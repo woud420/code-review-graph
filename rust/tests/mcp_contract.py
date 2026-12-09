@@ -46,7 +46,8 @@ REVIEW_CASES = {
 
 
 class WireClient:
-    def __init__(self, command, cwd, env):
+    def __init__(self, command, cwd, env, timeout=25):
+        self.timeout = timeout
         self.stderr = tempfile.TemporaryFile(mode="w+t")
         self.child = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, stderr=self.stderr, text=True,
@@ -71,9 +72,9 @@ class WireClient:
         notices = []
         for _ in range(100):
             try:
-                line = self.messages.get(timeout=25)
+                line = self.messages.get(timeout=self.timeout)
             except queue.Empty as exc:
-                raise TimeoutError(f"{method}: no MCP response within 25 seconds") from exc
+                raise TimeoutError(f"{method}: no MCP response within {self.timeout} seconds") from exc
             if line is None:
                 self.stderr.seek(0)
                 raise RuntimeError(f"{method}: server EOF: {self.stderr.read()[-1200:]}")

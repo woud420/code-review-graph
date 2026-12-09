@@ -1,10 +1,28 @@
+#[cfg(crg_native_igraph)]
+mod backend;
+#[cfg(crg_native_igraph)]
+mod leiden;
+
+pub(super) fn available() -> bool {
+    #[cfg(crg_native_igraph)]
+    {
+        backend::available()
+    }
+    #[cfg(not(crg_native_igraph))]
+    {
+        false
+    }
+}
+
 use super::{Edge, Node, patterns::COMMON_WORDS};
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use std::collections::{HashMap, HashSet};
 
 struct Group {
-    key: String,
+    description: String,
+    split_id: Option<usize>,
+    level: u8,
     members: Vec<usize>,
     name: String,
     keywords: Vec<String>,
@@ -61,7 +79,7 @@ fn slug(input: &str) -> String {
 }
 
 impl Group {
-    fn new(key: String, members: Vec<usize>, nodes: &[Node]) -> Self {
+    fn new(description: String, members: Vec<usize>, nodes: &[Node]) -> Self {
         let prod: Vec<_> = members
             .iter()
             .copied()
@@ -127,7 +145,9 @@ impl Group {
         .map(|(s, _)| s)
         .unwrap_or_default();
         Self {
-            key,
+            description,
+            split_id: None,
+            level: 0,
             members,
             name,
             keywords,
@@ -189,7 +209,7 @@ fn groups(nodes: &[Node]) -> Vec<Group> {
     assigned
         .into_iter()
         .filter(|(_, members)| members.len() >= 2)
-        .map(|(key, m)| Group::new(key, m, nodes))
+        .map(|(key, m)| Group::new(format!("Directory-based community: {key}"), m, nodes))
         .collect()
 }
 
@@ -205,7 +225,13 @@ fn dedupe(groups: &mut [Group]) {
         names[pos].1.push(i);
     }
     for (name, mut ids) in names {
-        ids.sort_by_key(|&i| (std::cmp::Reverse(groups[i].members.len()), i));
+        ids.sort_by_key(|&i| {
+            (
+                std::cmp::Reverse(groups[i].members.len()),
+                groups[i].split_id.unwrap_or(i),
+                i,
+            )
+        });
         for i in ids.into_iter().skip(1) {
             let candidate = groups[i]
                 .keywords
@@ -227,7 +253,19 @@ fn dedupe(groups: &mut [Group]) {
 }
 
 pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Result<usize> {
-    let mut groups = groups(nodes);
+    #[cfg(crg_native_igraph)]
+    let partition = if available() {
+        leiden::detect(tx, nodes)?
+    } else {
+        None
+    };
+    #[cfg(crg_native_igraph)]
+    let (detector, mut groups) = match partition {
+        Some(groups) => ("leiden", groups),
+        None => ("file", groups(nodes)),
+    };
+    #[cfg(not(crg_native_igraph))]
+    let (detector, mut groups) = ("file", groups(nodes));
     dedupe(&mut groups);
     let membership: HashMap<_, _> = groups
         .iter()
@@ -258,21 +296,27 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
         }
     }
     tx.execute_batch("DELETE FROM communities; UPDATE nodes SET community_id=NULL WHERE community_id IS NOT NULL; DELETE FROM metadata WHERE key='community_detector'")?;
-    let mut insert=tx.prepare("INSERT INTO communities(name,level,cohesion,size,dominant_language,description) VALUES(?,0,?,?,?,?)")?;
+    let mut insert=tx.prepare("INSERT INTO communities(name,level,cohesion,size,dominant_language,description) VALUES(?,?,?,?,?,?)")?;
     let mut member = tx.prepare("UPDATE nodes SET community_id=? WHERE id=?")?;
     for (i, group) in groups.iter().enumerate() {
         let total = internal[i] + external[i];
         let score = if total > 0 {
-            super::round_score(internal[i] as f64 / total as f64)
+            let fraction = internal[i] as f64 / total as f64;
+            if group.level == 0 {
+                super::round_score(fraction)
+            } else {
+                fraction
+            }
         } else {
             0.0
         };
         insert.execute(params![
             group.name,
+            group.level,
             score,
             group.members.len() as i64,
             group.language,
-            format!("Directory-based community: {}", group.key)
+            group.description
         ])?;
         let id = tx.last_insert_rowid();
         for &index in &group.members {
@@ -281,8 +325,8 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
     }
     if !groups.is_empty() {
         tx.execute(
-            "INSERT INTO metadata VALUES('community_detector','file')",
-            [],
+            "INSERT INTO metadata VALUES('community_detector',?)",
+            [detector],
         )?;
     }
     Ok(groups.len())

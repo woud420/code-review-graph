@@ -1,16 +1,29 @@
 use tree_sitter::Language;
 
+#[cfg(crg_full_grammars)]
+mod packed {
+    include!(concat!(env!("OUT_DIR"), "/grammar_pack.rs"));
+}
+
 unsafe extern "C" {
     fn tree_sitter_bibtex() -> *const ();
+    fn tree_sitter_embedded_template() -> *const ();
 }
 
 // The vendored parser exports a static TSLanguage at Tree-sitter ABI 15.
 const BIBTEX: tree_sitter_language::LanguageFn =
     unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_bibtex) };
+const EMBEDDED_TEMPLATE: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_embedded_template) };
 
 pub(super) fn get(name: &str) -> Option<Language> {
+    #[cfg(crg_full_grammars)]
+    if let Some(language) = packed::get(name) {
+        return Some(language);
+    }
     Some(
         match name {
+            "embeddedtemplate" => EMBEDDED_TEMPLATE,
             "python" => tree_sitter_python::LANGUAGE,
             "javascript" => tree_sitter_javascript::LANGUAGE,
             "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,

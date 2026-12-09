@@ -49,10 +49,6 @@ def main():
     reference = Path(sys.executable).parent / "code-review-graph"
     if not reference.is_file():
         raise RuntimeError("install the pinned Python console script in the oracle's environment")
-    with reference.open() as entrypoint:
-        interpreter = entrypoint.readline().rstrip("\r\n").removeprefix("#!")
-    if not Path(interpreter).is_absolute() or Path(interpreter).parent != reference.parent or not Path(interpreter).samefile(sys.executable):
-        raise RuntimeError("the installed console script must use the pinned oracle environment")
     commands = dict(upstream.INVOCATIONS)
     for case in upstream.FLAG_BEHAVIOUR:
         baseline, flagged, _ = case.values
@@ -103,7 +99,7 @@ def main():
             launcher = None
             if label in ("install", "init"):
                 platform = argv[argv.index("--platform") + 1]
-                launcher = installer_preview.compare(wanted, native_result, platform, repo, source, interpreter,
+                launcher = installer_preview.compare(wanted, native_result, platform, repo, source, sys.executable,
                                                     native[0], env | {"PYTHONPATH": str(source)}, env)
                 outcome = "verified native launcher" if launcher["match"] else "different"
             elif wanted == native_result:

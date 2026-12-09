@@ -1,5 +1,7 @@
 #[cfg(feature = "google-embeddings")]
 mod google;
+#[cfg(feature = "local-embeddings")]
+mod local;
 mod minimax;
 use anyhow::{Result, anyhow, bail, ensure};
 use serde_json::{Value, json};
@@ -17,11 +19,19 @@ enum Api {
     Google,
 }
 pub(super) struct Provider {
+    pub identity: String,
+    backend: Backend,
+}
+enum Backend {
+    Cloud(Box<Cloud>),
+    #[cfg(feature = "local-embeddings")]
+    Local(String),
+}
+struct Cloud {
     api: Api,
     base: Url,
     key: String,
     model: String,
-    pub identity: String,
     dimension: Option<i64>,
     dtype: String,
     batch: usize,
@@ -169,7 +179,21 @@ impl Provider {
                     )
                 }
             }
-            "local" | "" => return Ok(None),
+            "local" | "" => {
+                #[cfg(feature = "local-embeddings")]
+                {
+                    let model = model
+                        .map(str::to_owned)
+                        .or_else(|| env::var("CRG_EMBEDDING_MODEL").ok())
+                        .unwrap_or_else(|| local::DEFAULT_MODEL.to_owned());
+                    return Ok(Some(Self {
+                        identity: format!("local:{model}"),
+                        backend: Backend::Local(model),
+                    }));
+                }
+                #[cfg(not(feature = "local-embeddings"))]
+                return Ok(None);
+            }
             other => bail!(
                 "Unknown embedding provider '{other}'. Valid: local, openai, google, minimax, voyage"
             ),
@@ -198,19 +222,30 @@ impl Provider {
             .user_agent("code-review-graph/2.4.0 (+https://github.com/tirth8205/code-review-graph)")
             .build();
         Ok(Some(Self {
-            api,
-            base,
-            key,
-            model,
             identity,
-            dimension: dim,
-            dtype,
-            batch: batch.max(1) as usize,
-            interval,
-            last: Mutex::default(),
-            http,
+            backend: Backend::Cloud(Box::new(Cloud {
+                api,
+                base,
+                key,
+                model,
+                dimension: dim,
+                dtype,
+                batch: batch.max(1) as usize,
+                interval,
+                last: Mutex::default(),
+                http,
+            })),
         }))
     }
+    pub fn vectors(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f64>>> {
+        match &self.backend {
+            Backend::Cloud(cloud) => cloud.vectors(texts, query),
+            #[cfg(feature = "local-embeddings")]
+            Backend::Local(model) => local::vectors(model, texts),
+        }
+    }
+}
+impl Cloud {
     fn post_embeddings(&self) -> ureq::Request {
         let endpoint = format!("{}/embeddings", self.base.as_str().trim_end_matches('/'));
         self.http
@@ -219,7 +254,7 @@ impl Provider {
             .set("Accept", "application/json")
     }
 
-    pub fn vectors(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f64>>> {
+    fn vectors(&self, texts: &[String], query: bool) -> Result<Vec<Vec<f64>>> {
         let mut out = Vec::new();
         for batch in texts.chunks(self.batch) {
             let mut body = json!({"model":self.model,"input":batch});

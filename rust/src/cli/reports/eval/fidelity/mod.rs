@@ -133,6 +133,7 @@ impl Scratch {
             None,
             Sources::Build {
                 quiet: true,
+                enrich: None,
                 follow: None,
                 base: Some(base),
                 recurse_submodules: None,

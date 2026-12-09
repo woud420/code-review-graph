@@ -25,7 +25,6 @@
 </p>
 
 <p align="center">
-  <a href="https://pypi.org/project/code-review-graph/"><img src="https://img.shields.io/pypi/v/code-review-graph?style=flat-square&color=blue" alt="PyPI"></a>
   <a href="https://pepy.tech/project/code-review-graph"><img src="https://img.shields.io/pepy/dt/code-review-graph?style=flat-square" alt="Downloads"></a>
   <a href="https://github.com/tirth8205/code-review-graph/stargazers"><img src="https://img.shields.io/github/stars/tirth8205/code-review-graph?style=flat-square" alt="Stars"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence"></a>
@@ -423,7 +422,7 @@ Updates, impact analysis, search, visualisation, CI reviews, refactoring and mul
 | **Framework-aware Java parsing** | Spring dependency-injection call resolution, request endpoints and WebFlux routes, scheduled triggers, application-event publisher-to-listener edges, Spring AOP advice edges, Temporal workflow and activity edges, and Spring Boot config keys indexed without their values |
 | **Blast-radius analysis** | Which functions, classes and files are likely affected by a change |
 | **Auto-update hooks** | Editor hooks, git hooks (before each commit, after checkout, merge and rebase) and watch mode update the graph as you work |
-| **Semantic search** | Optional vector embeddings via sentence-transformers, Google Gemini, MiniMax, Voyage AI, or any OpenAI-compatible endpoint |
+| **Semantic search** | Optional vector embeddings via local BERT inference, Google Gemini, MiniMax, Voyage AI, or any OpenAI-compatible endpoint |
 | **Interactive visualisation** | D3.js force-directed graph with search, community legend toggles and degree-scaled nodes, plus a neighbourhood view seeded from a symbol, file, flow or change |
 | **Hub and bridge detection** | Most-connected nodes and chokepoints (betweenness centrality) |
 | **Surprise scoring** | Unexpected coupling: cross-community, cross-language, peripheral-to-hub edges |
@@ -664,6 +663,8 @@ Optional dependency groups:
 cargo build --release --locked --features local-embeddings,google-embeddings,tokenizer,svg
 ```
 
+Local inference supports BERT safetensors models with mean pooling and optional normalization. The default MiniLM model downloads on first use. Custom Python model code, quantized models and other encoder architectures require a different backend. See the [native model and verification guide](rust/README.md).
+
 ### Environment Variables
 
 | Variable | Description | Default |
@@ -675,7 +676,6 @@ cargo build --release --locked --features local-embeddings,google-embeddings,tok
 | `CRG_HOOK_WORKTREES` | Set to `1` to let the generated git hooks run in linked git worktrees | - |
 | `CRG_EMBEDDING_MODEL` | Default model for local vector embeddings | `all-MiniLM-L6-v2` |
 | `CRG_ACCEPT_CLOUD_EMBEDDINGS` | Set to `1` to suppress the cloud embedding egress warning | - |
-| `CRG_ALLOW_REMOTE_CODE` | Allow HuggingFace models that require `trust_remote_code=True` | `0` |
 | `CRG_VECTOR_CACHE` | Set to `1` to keep the decoded embedding vectors in memory between semantic searches instead of reading them all back from SQLite on every query. Costs RAM (vectors × dimensions × 4 bytes per cached index) and one open read connection per cached database for the life of the process: on Windows, `graph.db` cannot be deleted or replaced while it is open | - |
 | `CRG_MAX_IMPACT_NODES` | Maximum nodes in impact analysis | `500` |
 | `CRG_MAX_IMPACT_DEPTH` | Search depth for blast-radius analysis | `2` |
@@ -712,8 +712,8 @@ cargo build --release --locked --features local-embeddings,google-embeddings,tok
 | `CRG_OPENAI_BATCH_SIZE` | Batch size for OpenAI-compatible requests | `100` |
 | `NO_COLOR` | Disable ANSI colours in the terminal | - |
 | `CRG_SERIAL_PARSE` | Set to `1` to disable parallel parsing (for debugging) | - |
-| `CRG_ENABLE_ENRICHMENT` | Set to `1` to resolve Python method calls with Jedi on every build and update (needs the `enrichment` extra; about a second more per Python file). Same as `build --enrich` | off |
-| `CRG_DISABLE_ENRICHMENT` | Set to `1` to never run Jedi, even when asked for | - |
+| `CRG_ENABLE_ENRICHMENT` | Set to `1` to enable native Pyrefly call resolution on builds and updates. Requires the `pyrefly` executable on PATH. | off |
+| `CRG_DISABLE_ENRICHMENT` | Set to `1` to disable optional Python call enrichment | - |
 
 OpenAI-compatible embeddings need no extra install. Set the variables and pass `provider="openai"` to `embed_graph`:
 

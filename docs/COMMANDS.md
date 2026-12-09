@@ -76,8 +76,8 @@ code-review-graph watch                        # Auto-update on file changes (ne
 code-review-graph visualize                    # Interactive HTML graph (needs an existing graph)
 code-review-graph visualize --format graphml   # Formats: html, json, graphml, cypher, obsidian, svg
                                                 #   Written to the data folder (.code-review-graph/ by default) as
-                                                #   graph.<ext>, or obsidian/. svg needs matplotlib:
-                                                #   pip install "code-review-graph[eval]" (without it: exit 1)
+                                                #   graph.<ext>, or obsidian/. For SVG support,
+                                                #   build from the checkout with --features svg (without it: exit 1)
 code-review-graph visualize --mode community   # Modes: auto (default), full, community, file
 code-review-graph visualize --serve            # Serve graph.html on localhost:8765
 
@@ -295,13 +295,8 @@ A hook or CI job can tell these apart without reading the message. `75` is
   No terminal: taking the default (no). Use --yes to go ahead.
   ```
 - The MCP entry and every hook run the copy of code-review-graph that ran
-  `install`: `poetry run code-review-graph` or `uv run code-review-graph`
-  inside a Poetry or uv project, `uvx code-review-graph` only when `install`
-  itself ran from `uvx` or a `uv tool` install, and otherwise
-  `<python> -m code_review_graph`, with the full path of the Python that ran
-  `install`. Hooks name that Python (or `uvx`) and fall back to
-  `code-review-graph` on PATH when it is gone, as on a teammate's machine.
-  Run `install` again after you move or upgrade the package.
+  `install`. Rerun it after moving the native executable.
+
 - `install` keeps a record of the files it writes inside the repository in
   `.code-review-graph/install-manifest.json`, also with `--data-dir` or
   `CRG_DATA_DIR`. `build` and every review leave out the listed files while
@@ -654,9 +649,8 @@ repo_root: str | None
 model: str | None    # Embedding model name
 provider: str | None # local, openai, google, minimax, voyage
 ```
-Local embeddings need `pip install "code-review-graph[embeddings]"`, and Google
-needs `pip install "code-review-graph[google-embeddings]"`. The OpenAI-compatible,
-MiniMax and Voyage providers use the standard library HTTP client. Every cloud
+Build with `--features local-embeddings` for local inference and `--features google-embeddings` for Google. The OpenAI-compatible,
+MiniMax and Voyage providers use the native HTTP client. Every cloud
 provider reads its key from environment variables (see the README).
 
 #### `list_graph_stats_tool`

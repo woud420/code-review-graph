@@ -2,6 +2,7 @@ mod csharp;
 pub mod database;
 mod docs;
 pub mod embeddings;
+mod enrichment;
 mod evidence;
 pub mod forget;
 mod hcl;
@@ -41,6 +42,7 @@ impl std::error::Error for DiscoveryError {}
 
 pub struct IndexReport {
     pub base: Option<String>,
+    pub jedi_enrichment: serde_json::Value,
     pub interrupted: bool,
     pub freshness_advanced: bool,
     pub communities_affected: bool,
@@ -59,7 +61,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = "5";
+const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "6" } else { "5" };
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -197,6 +199,7 @@ pub enum Sources<'a> {
     Repository(Option<bool>),
     Build {
         quiet: bool,
+        enrich: Option<bool>,
         follow: Option<bool>,
         base: Option<&'a str>,
         recurse_submodules: Option<bool>,
@@ -257,6 +260,10 @@ pub fn index_sources(
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
                 Some("1" | "2" | "3" | "4") => upgrade = true,
+                Some("5") if cfg!(crg_full_grammars) => upgrade = true,
+                Some("6") if !cfg!(crg_full_grammars) => anyhow::bail!(
+                    "this graph requires the full grammar pack; use a release build to update it"
+                ),
                 Some(INDEX_VERSION) => {}
                 _ => anyhow::bail!("unsupported native index version"),
             }
@@ -274,7 +281,8 @@ pub fn index_sources(
         _ => None,
     };
     let stored = metadata(&tx, "git_head_sha")?;
-    let has_git = root.ancestors().any(|p| p.join(".git").exists());
+    let svn = crate::git::svn::working_copy(&root);
+    let has_git = !svn && root.ancestors().any(|p| p.join(".git").exists());
     let base = requested.map(str::to_owned).or_else(|| {
         if has_git {
             stored.clone()
@@ -305,13 +313,16 @@ pub fn index_sources(
                 .is_some()
             }));
     let authoritative = has_git && stored.is_some() && base == stored;
-    let explicit = if let Some(base) = requested.filter(|_| !full) {
+    let explicit = if let Some(base) = requested
+        .or(svn.then_some("HEAD~1"))
+        .filter(|_| !full && matches!(sources, Sources::Build { .. }))
+    {
         let valid = !base.starts_with('-')
             && !base.is_empty()
             && base
                 .bytes()
                 .all(|b| b.is_ascii_alphanumeric() || b"_.~^/@{}-".contains(&b));
-        let paths = if valid {
+        let paths = if valid || svn {
             crate::git::changed_paths(&root, base, crate::git::Scope::Update { authoritative })
         } else {
             eprintln!("WARNING: Invalid git ref rejected: {base}");
@@ -359,8 +370,16 @@ pub fn index_sources(
         }
         Sources::Watching(inventory, deferred) => (*inventory, Some(*deferred)),
     };
+    let svn_inventory = if full && svn {
+        crate::git::svn::tracked(&root)
+    } else {
+        None
+    };
     let included = |path: &String| {
-        !omitted.contains(path)
+        svn_inventory
+            .as_ref()
+            .is_none_or(|listed| listed.contains(path))
+            && !omitted.contains(path)
             && deferred.is_none_or(|excluded| !excluded.contains(path))
             && scope
                 .as_ref()
@@ -480,14 +499,24 @@ pub fn index_sources(
         tx.execute("INSERT OR REPLACE INTO metadata VALUES('last_updated',strftime('%Y-%m-%dT%H:%M:%S','now','localtime'))",[])?;
         set_metadata(&tx, "last_build_type", "incremental")?;
     }
-    let head = git(&root, &["rev-parse", "--verify", "HEAD"]);
-    let freshness_advanced = (changed || authoritative) && head.is_some();
-    if (full || changed || authoritative)
-        && let Some(head) = head
-    {
-        set_metadata(&tx, "git_head_sha", &head)?;
-        if let Some(branch) = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]) {
-            set_metadata(&tx, "git_branch", &branch)?;
+    let mut freshness_advanced = false;
+    if full || changed || authoritative {
+        if svn {
+            if let Some((branch, revision)) = crate::git::svn::info(&root) {
+                if !branch.is_empty() {
+                    set_metadata(&tx, "svn_branch", &branch)?;
+                }
+                if !revision.is_empty() {
+                    set_metadata(&tx, "svn_revision", &revision)?;
+                    freshness_advanced = true;
+                }
+            }
+        } else if let Some(head) = git(&root, &["rev-parse", "--verify", "HEAD"]) {
+            set_metadata(&tx, "git_head_sha", &head)?;
+            freshness_advanced = true;
+            if let Some(branch) = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+                set_metadata(&tx, "git_branch", &branch)?;
+            }
         }
     }
     if let Some(mut paths) = explicit {
@@ -513,6 +542,19 @@ pub fn index_sources(
     } else {
         level
     };
+    let requested = match sources {
+        Sources::Build { enrich, .. } => enrich,
+        _ => None,
+    };
+    let reparsed_python = changed_files
+        .iter()
+        .chain(&dependent_files)
+        .any(|path| path.ends_with(".py") && root.join(path).is_file());
+    let jedi_enrichment = if full || (changed && reparsed_python) {
+        enrichment::run(&tx, &root, full, requested)?
+    } else {
+        serde_json::Value::Null
+    };
     let mut postprocess = if changed || effective_level != postprocess::Level::None {
         postprocess::process(&tx, effective_level, full)?
     } else {
@@ -528,6 +570,7 @@ pub fn index_sources(
         }
     }
     let mut report = IndexReport {
+        jedi_enrichment,
         embeddings: embeddings::Refresh::NotRequested,
         base: if full { None } else { base },
         interrupted,

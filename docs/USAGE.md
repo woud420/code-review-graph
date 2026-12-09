@@ -1,11 +1,11 @@
 # User Guide
 
-Applies to code-review-graph 2.4.0.
+The Rust port tracks the public behavior of code-review-graph 2.4.0. Build options and supported model formats are described in the [native guide](../rust/README.md).
 
 ## Installation
 
 ```bash
-pip install code-review-graph
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
 code-review-graph install    # set up the AI coding tools found on this machine
 code-review-graph build      # parse the codebase
 code-review-graph doctor     # optional: check the copies, the graph and the hooks
@@ -13,7 +13,7 @@ code-review-graph doctor     # optional: check the copies, the graph and the hoo
 
 `install` finds which AI coding tools are on this machine and sets up only those: an MCP server entry for each, hooks and skills where the platform supports them, and graph instructions in the platform's rules file (`CLAUDE.md`, `AGENTS.md`, and others). It then names the tools it did not find (`Not found here, so not set up: ...`); `install --platform NAME` sets one up anyway. `--no-hooks`, `--no-skills` and `--no-instructions` skip those steps. `--dry-run` shows what each file would become, as one diff per file, and writes nothing. Without it, `install` lists the files it will change and asks about the instruction files before it writes anything; `--yes` answers yes for you, and Ctrl-C at the question stops with nothing written. With no terminal, as when an AI agent runs it, it takes the default answer, yes, and says so. Restart the editor or tool afterwards.
 
-The MCP entry and the hooks run the copy of code-review-graph that ran `install`. Inside a Poetry or uv project that is `poetry run code-review-graph` or `uv run code-review-graph`. When `install` itself ran from `uvx` or a `uv tool` install, it is `uvx code-review-graph`. Otherwise it is the full path of the Python that ran `install`, with `-m code_review_graph`. Hooks name that Python (or `uvx`) and fall back to `code-review-graph` on PATH when it is gone, as on a teammate's machine. So run `install` from the environment you want to use, and again after you move or upgrade the package. `code-review-graph doctor` shows which copy each one runs and exits 1 when one is out of step; see [TROUBLESHOOTING.md](TROUBLESHOOTING.md).
+The installer records the native executable. Rerun `install` after moving it. `code-review-graph doctor` shows the launcher for each client.
 
 `--steering` is off by default and only for Claude Code. It adds a hook that puts graph context, such as callers, callees, flows and tests, beside each `Grep`, `Glob`, `grep` or `rg` command and `Read`. That steers the model towards the graph, but it changes what the model sees on every one of those calls: on Flask, about 0.12 seconds and up to about 220 tokens each. `--no-steering` removes only that hook, and `uninstall` removes it too. A failed lookup never stops the tool call.
 
@@ -170,7 +170,7 @@ Interactive D3.js force-directed graph. Past 2,000 nodes it starts collapsed (Fi
 
 ### 6. Semantic search (optional)
 ```bash
-pip install "code-review-graph[embeddings]"
+cargo install --locked --path rust --features local-embeddings
 ```
 Then run `code-review-graph embed` or the `embed_graph_tool` MCP tool to compute vectors. `semantic_search_nodes_tool` uses vector similarity when matching embeddings exist and falls back to keyword/FTS search otherwise. Pass `include_source=True` to get each hit's source lines with it, so you need not open the files. Add `expand_neighbors=True` as well to also get the direct callers and callees of the top three hits. `max_source_lines` (1 to 60, default 60) caps each snippet. Source is not attached when `detail_level="minimal"`.
 
@@ -224,10 +224,10 @@ still creates that directory on the next write.
 
 ### 11. Python call enrichment (optional)
 ```bash
-pip install "code-review-graph[enrichment]"
+# Install the native pyrefly executable and put it on PATH.
 code-review-graph build --enrich
 ```
-`--enrich` on `build` or `update` uses Jedi to resolve Python method calls on a local variable (`s = make()` then `s.authenticate()`), so `callers_of` and the impact radius find them. It is off by default because it is slow, about a second more per Python file. `CRG_ENABLE_ENRICHMENT=1` turns it on for hooks, the watcher and MCP builds, and `CRG_DISABLE_ENRICHMENT=1` keeps it off even when asked for. Installing the extra alone changes nothing.
+`--enrich` on `build` or `update` uses Pyrefly to resolve Python method calls on a local variable (`s = make()` then `s.authenticate()`), so `callers_of` and the impact radius find them. The resolver runs on request. `CRG_ENABLE_ENRICHMENT=1` turns it on for hooks, the watcher and MCP builds, and `CRG_DISABLE_ENRICHMENT=1` keeps it off even when asked for.
 
 ## Context Savings
 
@@ -236,7 +236,7 @@ paths match the graph. Their `unmatched_files` field and summary identify missin
 For a mix of indexed and missing files, risk describes the indexed subset; check the
 missing paths or rebuild the graph before treating that result as complete.
 
-Review and impact responses include compact `context_savings` metadata (`estimated`, `saved_tokens`, `saved_percent`). The CLI shows the same figures as a boxed `Token Savings` panel on `detect-changes --brief` and `update --brief`, with a breakdown (Functions / Tests / Risk / Other) that sums to the graph response size. Add `--verify` to compare against OpenAI's `cl100k_base` tokenizer (needs `pip install tiktoken`). The figures are labelled estimated because they use a `chars / 4` approximation; the calibration in [REPRODUCING.md](REPRODUCING.md#calibration-table) puts the aggregate estimate within about 1% of real tokens. A small single-file change can use more context than the raw file, because the graph metadata has a fixed overhead. A change with no changed functions, such as a docs edit, gets one line instead of the panel, as there is nothing to measure.
+Review and impact responses include compact `context_savings` metadata (`estimated`, `saved_tokens`, `saved_percent`). The CLI shows the same figures as a boxed `Token Savings` panel on `detect-changes --brief` and `update --brief`, with a breakdown (Functions / Tests / Risk / Other) that sums to the graph response size. Add `--verify` to compare against OpenAI's `cl100k_base` tokenizer (build with `--features tokenizer`). The figures are labelled estimated because they use a `chars / 4` approximation; the calibration in [REPRODUCING.md](REPRODUCING.md#calibration-table) puts the aggregate estimate within about 1% of real tokens. A small single-file change can use more context than the raw file, because the graph metadata has a fixed overhead. A change with no changed functions, such as a docs edit, gets one line instead of the panel, as there is nothing to measure.
 
 ### Context history
 

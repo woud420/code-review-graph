@@ -20,20 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: "3.12"
-
-      - name: Install with eval extras
-        run: pip install -e ".[eval]"
+      - name: Build native evaluation runner
+        run: cargo build --locked --release --bin code-review-graph
 
       - name: Run benchmarks (2 smallest pinned configs)
         # httpx (~60 files) and flask (~83 files) are the two smallest
         # pinned repos. Report-only: `|| true` keeps regressions and
         # transient clone failures from failing the default branch.
         run: |
-          code-review-graph eval \
+          target/release/code-review-graph eval \
             --repo httpx,flask \
             --benchmark token_efficiency,impact_accuracy,agent_baseline \
             --output-dir evaluate/results || true
@@ -50,16 +45,11 @@ jobs:
       - name: Write job summary
         if: always()
         run: |
-          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
-          from code_review_graph.eval.reporter import generate_full_report
-
-          print("# Weekly eval (report-only)")
-          print()
-          print(
-              "Configs: `httpx`, `flask` (the two smallest pinned repos). "
-              "Regressions are reported here and in the CSV artifact but do "
-              "not fail CI."
-          )
-          print()
-          print(generate_full_report("evaluate/results"))
-          PY
+          target/release/code-review-graph eval --report --output-dir evaluate/results
+          {
+            echo '# Weekly eval (report-only)'
+            echo
+            echo 'Configs: `httpx`, `flask` (the two smallest pinned repos). Regressions are reported here and in the CSV artifact but do not fail CI.'
+            echo
+            cat evaluate/reports/summary.md
+          } >> "$GITHUB_STEP_SUMMARY"

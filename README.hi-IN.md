@@ -1,3 +1,5 @@
+> यह अनुवाद अपस्ट्रीम Python संस्करण का है। इस शाखा के Rust संस्करण की स्थापना के लिए [नेटिव गाइड](rust/README.md) देखें।
+
 <h1 align="center">code-review-graph</h1>
 
 <p align="center">

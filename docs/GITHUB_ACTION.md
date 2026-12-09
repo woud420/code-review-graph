@@ -7,7 +7,7 @@ runner, and no source code is sent to an external service.
 
 On each run the action:
 
-1. Installs `code-review-graph` from PyPI.
+1. Uses Cargo to build and install the native CLI and Markdown renderer from the Action checkout with its pinned Rust toolchain and lockfile.
 2. Restores the cached `.code-review-graph/` SQLite graph and re-parses the
    files changed by the PR, or builds the graph from scratch on a cache miss.
 3. Runs `code-review-graph detect-changes --base origin/<base-branch>` to get
@@ -15,7 +15,7 @@ On each run the action:
    with no base branch (anything but `pull_request` and
    `pull_request_target`) the base is `HEAD~1` instead. With the `details`
    input set it adds `--details <sections>`, and nothing else changes.
-4. Renders a markdown report with `scripts/render_pr_comment.py` and upserts
+4. Renders a markdown report with `crg-render-pr-comment` and upserts
    one sticky PR comment. The same comment is updated on every push.
 5. Optionally fails the job when the overall risk score reaches a threshold
    (`fail-on-risk`).
@@ -76,7 +76,7 @@ To turn the review into a merge gate:
 | `github-token` | yes | none | Token used to post the sticky PR comment via the GitHub API. The workflow's default `GITHUB_TOKEN` works when the job has `pull-requests: write`. A personal access token or a GitHub App installation token also works; see [Which comment gets updated](#which-comment-gets-updated). |
 | `comment` | no | `true` | Post (and keep updated) the sticky PR comment. This happens only on `pull_request` events; on any other event (including `pull_request_target`) no comment is posted. Set to `false` to run analysis and gating without commenting. |
 | `fail-on-risk` | no | `none` | Fail the job when the overall risk score reaches a level: `none` (never fail), `high` (risk >= 0.70), `critical` (risk >= 0.85). |
-| `python-version` | no | `3.12` | Python version used to run code-review-graph (3.10 or newer). |
+| `python-version` | no | `3.12` | Retained for compatibility with existing workflows. The native Action uses its pinned Rust toolchain. |
 | `details` | no | empty | Extra graph context for the comment, as a comma-separated list of `risk`, `communities`, `hubs`, `coupling`, `impact`, `gaps`, `graph`, or `all`. Empty leaves the comment byte for byte as it is. See [Graph context](#graph-context-opt-in). |
 
 ## Outputs
@@ -211,10 +211,7 @@ database) with `actions/cache`:
   markup characters and strips control characters from symbol names and file
   paths, on top of the server-side `_sanitize_name()` step.
 - **Pinning**: when consuming the action from another repository, pin
-  `uses:` to a release tag or commit SHA rather than `@main`. Pinning fixes
-  the action's steps and `scripts/render_pr_comment.py`, not the package:
-  the action installs `code-review-graph` from PyPI with no version, so a
-  run gets the newest release, whatever tag you pin.
+  `uses:` to a release tag or commit SHA rather than `@main`. Pinning selects the Action steps, native CLI, renderer and dependency lockfile together. Cargo runs in the Action checkout and installs the executables under the runner’s temporary directory.
 - **Fork PRs**: `pull_request` runs from forks get a read-only
   `GITHUB_TOKEN`, so they cannot post the comment directly. Use an
   unprivileged `pull_request` workflow with `comment: false`, upload the
@@ -266,21 +263,19 @@ analysis ran, it posts nothing and leaves a notice naming the analysed commit
 and the new head. The run still passes: the analysis of the new head posts
 the comment instead.
 
-## Rendering script
+## Standalone renderer
 
-Markdown rendering and the risk gate live in
-[`scripts/render_pr_comment.py`](../scripts/render_pr_comment.py) (standard
-library only, tested in `tests/test_action_render.py`):
+The native `crg-render-pr-comment` binary renders Markdown and enforces the risk gate. Install it independently with `cargo install --locked --path rust --bin crg-render-pr-comment` from this checkout.
 
 ```bash
 code-review-graph detect-changes --base origin/main | \
-  python scripts/render_pr_comment.py            # markdown to stdout
+  crg-render-pr-comment            # markdown to stdout
 
-python scripts/render_pr_comment.py --input report.json \
+crg-render-pr-comment --input report.json \
   --fail-on-risk high --quiet                    # gate only: exit 3 on breach
 
 code-review-graph detect-changes --base origin/main --details all | \
-  python scripts/render_pr_comment.py --details all   # with graph context
+  crg-render-pr-comment --details all   # with graph context
 ```
 
 Options: `--input` (JSON file or `-` for stdin, default `-`), `--output`

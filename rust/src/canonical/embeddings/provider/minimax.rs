@@ -66,7 +66,7 @@ pub(super) fn vectors(
 
 #[cfg(test)]
 mod tests {
-    use super::super::Provider;
+    use super::super::{Backend, Provider};
     use anyhow::Result;
     use serde_json::json;
     #[test]
@@ -75,8 +75,15 @@ mod tests {
         let port = std::env::var("CRG_TEST_MINIMAX_PORT")?.parse::<u16>()?;
         let path = std::env::var("CRG_TEST_MINIMAX_RESULT")?;
         let mut provider = Provider::select(Some("minimax"), None)?.expect("built-in MiniMax");
-        assert_eq!(provider.key, "local-fixture");
-        provider.base = url::Url::parse(&format!("http://127.0.0.1:{port}/v1"))?;
+        #[cfg(not(feature = "local-embeddings"))]
+        let Backend::Cloud(cloud) = &mut provider.backend;
+        #[cfg(feature = "local-embeddings")]
+        let cloud = match &mut provider.backend {
+            Backend::Cloud(cloud) => cloud,
+            Backend::Local(_) => unreachable!(),
+        };
+        assert_eq!(cloud.key, "local-fixture");
+        cloud.base = url::Url::parse(&format!("http://127.0.0.1:{port}/v1"))?;
         let texts = (0..103).map(|i| format!("doc-{i}")).collect::<Vec<_>>();
         let docs = provider.vectors(&texts, false)?;
         let query = provider.vectors(&["search".into()], true)?;

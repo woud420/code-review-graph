@@ -7,7 +7,7 @@ dev:
 	cargo run --locked --bin code-review-graph -- --help
 
 build:
-	cargo build --workspace --release --locked --bins
+	CRG_FULL_GRAMMARS=1 cargo build --workspace --release --locked --bins
 
 test:
 	cargo test --workspace --locked
@@ -33,8 +33,17 @@ clean:
 architecture:
 	deslop-please --all-features
 
-REFERENCE ?= .
-PYTHON ?= python3
+.PHONY: grammar-pack-parity
+grammar-pack-parity:
+	CRG_FULL_GRAMMARS=0 cargo build --locked --bin code-review-graph
+	mkdir -p "$(PARITY_REPORT_DIR)"
+	cp "$(TARGET_DIR)/debug/code-review-graph" "$(PARITY_REPORT_DIR)/code-review-graph-compact"
+	CRG_FULL_GRAMMARS=1 cargo test --locked --lib full_grammar_inventory_matches_the_pinned_python_pack
+	CRG_FULL_GRAMMARS=1 cargo build --locked --bin code-review-graph
+	"$(PYTHON)" -B rust/tests/full_grammar_parity.py --upstream "$(REFERENCE)" --binary "$(TARGET_DIR)/debug/code-review-graph" --compact-binary "$(PARITY_REPORT_DIR)/code-review-graph-compact"
+
+REFERENCE ?= ../crg-reference
+PYTHON ?= $(abspath $(REFERENCE)/.venv/bin/python)
 TARGET_DIR := $(abspath $(if $(CARGO_TARGET_DIR),$(CARGO_TARGET_DIR),target))
 PARITY_REPORT_DIR ?= $(TARGET_DIR)/parity
 
@@ -107,7 +116,7 @@ released-contract:
 	"$(PYTHON)" -B rust/tests/released_cli_contract.py --upstream "$(REFERENCE)" --binary "$(TARGET_DIR)/debug/code-review-graph" --report "$(PARITY_REPORT_DIR)/released-cli.json"
 
 cutover:
-	$(MAKE) -k parity public-parity graph-parity fixture-parity rust-parity upstream-surface released-contract
+	$(MAKE) -k parity action-render-parity public-parity graph-parity fixture-parity rust-parity upstream-surface released-contract
 
 .PHONY: svg-parity
 SVG_TARGET_DIR ?= $(TARGET_DIR)/svg
@@ -135,3 +144,28 @@ tokenizer-parity: parity-binary
 	cp "$(TARGET_DIR)/debug/code-review-graph" "$(PARITY_REPORT_DIR)/code-review-graph-default"
 	cargo build --locked --features tokenizer --bin code-review-graph
 	"$(PYTHON)" -B rust/tests/update_parity.py --upstream "$(REFERENCE)" --binary "$(PARITY_REPORT_DIR)/code-review-graph-default" --tokenizer-binary "$(TARGET_DIR)/debug/code-review-graph" $(if $(TOKENIZER_REFERENCE_PACKAGES),--tokenizer-pythonpath "$(TOKENIZER_REFERENCE_PACKAGES)") $(if $(TOKENIZER_VOCABULARY),--tokenizer-vocabulary "$(TOKENIZER_VOCABULARY)")
+
+.PHONY: enrichment-parity
+PYREFLY ?= $(shell command -v pyrefly)
+enrichment-parity: parity-binary
+	"$(PYTHON)" -B rust/tests/enrichment_parity.py $(REFERENCE_ARGS) --analyzer "$(PYREFLY)" $(if $(ENRICHMENT_REFERENCE_PACKAGES),--reference-packages "$(ENRICHMENT_REFERENCE_PACKAGES)")
+
+.PHONY: local-embedding-parity
+LOCAL_EMBEDDING_TARGET_DIR ?= $(TARGET_DIR)/local-embeddings
+local-embedding-parity:
+	cargo build --target-dir "$(LOCAL_EMBEDDING_TARGET_DIR)" --locked --features local-embeddings --bin code-review-graph
+	"$(PYTHON)" -B rust/tests/local_embedding_parity.py --upstream "$(REFERENCE)" --binary "$(LOCAL_EMBEDDING_TARGET_DIR)/debug/code-review-graph" $(if $(LOCAL_EMBEDDING_MODEL_DIR),--model-dir "$(LOCAL_EMBEDDING_MODEL_DIR)")
+
+.PHONY: leiden-parity svn-parity
+leiden-parity:
+	cargo build --locked --features leiden --bin code-review-graph
+	"$(PYTHON)" -B rust/tests/leiden_parity.py $(REFERENCE_ARGS)
+
+svn-parity: parity-binary
+	"$(PYTHON)" -B rust/tests/svn_parity.py $(REFERENCE_ARGS)
+
+
+.PHONY: action-render-parity
+action-render-parity: parity-binary
+	"$(PYTHON)" -B rust/tests/action_render_parity.py --upstream "$(REFERENCE)" --binary "$(TARGET_DIR)/debug/crg-render-pr-comment"
+	"$(PYTHON)" -B rust/tests/action_pipeline_parity.py $(REFERENCE_ARGS) --renderer "$(TARGET_DIR)/debug/crg-render-pr-comment"

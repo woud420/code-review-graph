@@ -1,3 +1,5 @@
+> この翻訳は upstream の Python 版を対象としています。このブランチの Rust 版のインストール方法は[ネイティブ版ガイド](rust/README.md)をご覧ください。
+
 <h1 align="center">code-review-graph</h1>
 
 <p align="center">

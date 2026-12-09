@@ -5,7 +5,8 @@ COPY rust/Cargo.toml rust/LICENSE rust/README.md rust/build.rs ./rust/
 COPY rust/assets ./rust/assets
 COPY rust/src ./rust/src
 COPY rust/vendor ./rust/vendor
-RUN cargo build --release --locked --bin code-review-graph --bin crg-daemon
+COPY rust/grammar-pack ./rust/grammar-pack
+RUN CRG_FULL_GRAMMARS=1 cargo build --release --locked --bin code-review-graph --bin crg-daemon
 
 FROM debian:bookworm-slim
 ENV HOME=/home/crg \
@@ -22,6 +23,8 @@ RUN apt-get update \
     && chown crg:crg /workspace
 
 COPY --from=builder /build/target/release/code-review-graph /build/target/release/crg-daemon /usr/local/bin/
+COPY rust/grammar-pack/LICENSE rust/grammar-pack/UPSTREAM.md /usr/share/doc/code-review-graph/grammar-pack/
+COPY rust/vendor/tree-sitter-embedded-template/LICENSE /usr/share/doc/code-review-graph/embedded-template/
 USER crg:crg
 WORKDIR /workspace
 ENTRYPOINT ["code-review-graph"]

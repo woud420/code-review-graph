@@ -11,6 +11,7 @@ import tempfile
 from pathlib import Path
 
 from bindings_parity import file_doc, location, server
+from client_hook_parity import compare_emitter, executions
 from public_parity import pinned_reference
 from uninstall_parity import snapshot
 
@@ -48,7 +49,8 @@ def content(path, raw, root, env, platform, cmd, py, binary, skills, dsh):
     ):
         return raw
     if path.suffix in (".ts", ".sh") or path.parent.name == "hooks":
-        return normalize_launchers(raw.decode(), root, binary)
+        script = compare_emitter(path.relative_to(root.parent).as_posix(), raw.decode(), not py)
+        return normalize_launchers(script, root, binary)
     return raw
 
 
@@ -231,6 +233,7 @@ def main():
                 errors.append(platform)
                 print("DIFF", platform, version, repr(e), flush=True)
     print(f"{len(cases) - len(errors)}/{len(cases)} client artifact sets matched")
+    executions(up, binary)
     return int(bool(errors))
 
 

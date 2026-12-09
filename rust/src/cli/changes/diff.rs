@@ -65,12 +65,16 @@ fn header_path(raw: &str, prefix: &str) -> Option<String> {
 }
 
 pub(in crate::cli) fn read_diff(root: &Path, base: &str) -> Result<Vec<Diff>> {
-    let (ok, bytes) = git_timed(
-        root,
-        &["diff", "--unified=0", base, "--"],
-        "CRG_GIT_TIMEOUT",
-        30.,
-    )?;
+    let (ok, bytes) = if code_review_graph_rs::git::svn::working_copy(root) {
+        code_review_graph_rs::git::svn::diff(root, base)?
+    } else {
+        git_timed(
+            root,
+            &["diff", "--unified=0", base, "--"],
+            "CRG_GIT_TIMEOUT",
+            30.,
+        )?
+    };
     if !ok {
         return Ok(vec![]);
     }

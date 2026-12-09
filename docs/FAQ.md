@@ -123,7 +123,7 @@ build, review, search and the MCP server run locally. `serve --http` binds to
 
 The only network activity is opt-in:
 
-- Local embeddings (`pip install "code-review-graph[embeddings]"`) download the
+- Local embeddings (Cargo feature `local-embeddings`) download the
   `all-MiniLM-L6-v2` model from Hugging Face on first use. Your code stays on
   the machine.
 - Cloud embeddings (OpenAI-compatible, Google Gemini, MiniMax, Voyage AI) send
@@ -168,7 +168,7 @@ See [LEGAL.md](LEGAL.md).
    This prints the risk summary, the top three things to review, and the
    Token Savings panel against the existing graph without re-parsing. Add
    `--verify` to compare the estimate with the `cl100k_base` tokenizer
-   (`pip install tiktoken`). If the graph may be stale,
+   (Cargo feature `tokenizer`). If the graph may be stale,
    `code-review-graph update --brief` re-parses changed files first and prints
    the same panel.
 

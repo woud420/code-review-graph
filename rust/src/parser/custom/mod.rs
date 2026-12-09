@@ -1,6 +1,8 @@
 mod calls;
 mod extract;
 mod grammar;
+#[cfg(all(test, crg_full_grammars))]
+mod pack_test;
 
 use crate::model::ParsedFile;
 use anyhow::{Context, Result};

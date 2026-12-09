@@ -13,3 +13,5 @@
 !rust/src/**
 !rust/vendor/
 !rust/vendor/**
+!rust/grammar-pack/
+!rust/grammar-pack/**

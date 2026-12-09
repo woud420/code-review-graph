@@ -1,3 +1,4 @@
+mod energy;
 mod layout;
 use crate::cli::query::text;
 use anyhow::{Result, ensure};

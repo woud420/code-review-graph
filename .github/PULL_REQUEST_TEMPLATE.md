@@ -17,13 +17,12 @@ Closes #
 
 ## How it was tested
 
-<!-- Paste the exact commands you ran and summarise their results. Typical commands
-     (see CONTRIBUTING.md "Running Tests" and "Linting and Type Checking"): -->
+<!-- Record the actual commands, scenarios exercised and results. For public behavior
+     changes, include the comparison with the pinned reference. -->
 
 ```bash
-uv run pytest tests/ --tb=short -q
-uv run ruff check code_review_graph/
-uv run mypy code_review_graph/ --ignore-missing-imports --no-strict-optional
+make check
+make action-render-parity   # example for PR comment changes
 ```
 
 ## Checklist
@@ -31,8 +30,6 @@ uv run mypy code_review_graph/ --ignore-missing-imports --no-strict-optional
 <!-- Mirrors the requirements in CONTRIBUTING.md ("Making Changes" and "Code Style"). -->
 
 - [ ] Tests added for new functionality
-- [ ] All tests pass: `uv run pytest tests/ --tb=short -q`
-- [ ] Linting passes: `uv run ruff check code_review_graph/`
-- [ ] Type checking passes: `uv run mypy code_review_graph/ --ignore-missing-imports --no-strict-optional`
-- [ ] Lines are at most 100 characters
-- [ ] Docs updated where behaviour changed (README, `docs/`, docstrings)
+- [ ] `make check` passes, including formatting, Clippy, type checks and Rust tests
+- [ ] Public behavior changes have a comparison against the pinned reference
+- [ ] User documentation and changelog updated for changes users will see

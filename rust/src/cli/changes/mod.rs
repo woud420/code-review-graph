@@ -15,6 +15,9 @@ fn scalar(root: &Path, args: &[&str]) -> Result<String> {
     })
 }
 pub(super) fn resolve_base(root: &Path, base: &str) -> Result<String> {
+    if code_review_graph_rs::git::svn::working_copy(root) {
+        return Ok(base.to_owned());
+    }
     let unknown = || {
         anyhow::anyhow!(
             "base '{base}' is not a known revision. Check it with `git branch -a`, or run `git fetch origin <branch>` in a shallow clone."

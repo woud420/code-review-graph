@@ -4,8 +4,10 @@ on:
   push:
     branches: [rust-port-proof]
   pull_request:
+    branches-ignore: [main, testing, staging]
     paths: ['rust/**', 'Dockerfile', '.dockerignore', 'Cargo.*', 'rust-toolchain.toml', 'Makefile', '.github/workflows/rust.yml']
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
@@ -22,6 +24,17 @@ jobs:
       - uses: actions/checkout@v7
       - run: make check
       - run: make build
+      - name: Verify the release grammar inventory
+        run: cargo test --release --locked --lib full_grammar_inventory_matches_the_pinned_python_pack
+      - name: Verify the native database schema matches the VS Code extension
+        shell: bash
+        run: |
+          repo=$(mktemp -d)
+          echo 'fn main() {}' > "$repo/main.rs"
+          target/release/code-review-graph build --repo "$repo" --skip-postprocess
+          actual=$(sqlite3 "$repo/.code-review-graph/graph.db" "SELECT value FROM metadata WHERE key='schema_version'")
+          expected=$(sed -nE 's/.*SUPPORTED_SCHEMA_VERSION[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' code-review-graph-vscode/src/backend/sqlite.ts)
+          test -n "$actual" && test "$actual" = "$expected"
       - run: cargo package --locked -p code-review-graph-rs
       - name: Check and archive standalone executables
         shell: bash
@@ -29,11 +42,19 @@ jobs:
           tar -tzf target/package/code-review-graph-rs-*.crate > "$RUNNER_TEMP/package-members"
           if grep -E '\.py[co]?$' "$RUNNER_TEMP/package-members"; then exit 1; fi
           asset="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
-          tar -czf "$asset" -C target/release code-review-graph crg-daemon
+          tar -czf "$asset" -C target/release code-review-graph crg-daemon crg-render-pr-comment \
+            -C "$GITHUB_WORKSPACE/rust" grammar-pack/LICENSE grammar-pack/UPSTREAM.md vendor/tree-sitter-embedded-template/LICENSE
           mkdir "$RUNNER_TEMP/native"
           tar -xzf "$asset" -C "$RUNNER_TEMP/native"
           env PATH="" "$RUNNER_TEMP/native/code-review-graph" --version
           env PATH="" "$RUNNER_TEMP/native/crg-daemon" --help
+          env PATH="" "$RUNNER_TEMP/native/crg-render-pr-comment" --help
+          repo="$RUNNER_TEMP/grammar-smoke"
+          mkdir -p "$repo/.code-review-graph"
+          printf '[languages.hsample]\nextensions=[".hs"]\ngrammar="haskell"\nfunction_node_types=["function"]\n' > "$repo/.code-review-graph/languages.toml"
+          printf 'double x = x + x\n' > "$repo/source.hs"
+          env PATH="" "$RUNNER_TEMP/native/code-review-graph" build --repo "$repo" --skip-postprocess -q
+          test "$(sqlite3 "$repo/.code-review-graph/graph.db" "SELECT count(*) FROM nodes WHERE language='hsample' AND kind='Function' AND name='double'")" = 1
       - uses: actions/upload-artifact@v4
         with:
           name: code-review-graph-${{ runner.os }}-${{ runner.arch }}
@@ -102,11 +123,11 @@ jobs:
 
   optional-compatibility:
     name: Optional compatibility (${{ matrix.check }})
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.check == 'local-embeddings' && 'macos-15' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
-        check: [google, minimax, tokenizer, svg]
+        check: [google, minimax, tokenizer, svg, enrichment, local-embeddings, leiden, svn, grammar-pack]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -122,6 +143,26 @@ jobs:
         run: |
           oracle="$UV_PROJECT_ENVIRONMENT/bin/python"
           case "$CHECK" in
+            leiden)
+              uv sync --project reference --python 3.12 --frozen --extra communities
+              "$oracle" rust/tests/install_test_igraph.py --upstream reference --prefix "$RUNNER_TEMP/libigraph"
+              export PKG_CONFIG_PATH="$RUNNER_TEMP/libigraph/lib/pkgconfig"
+              export CRG_IGRAPH_LIBRARY="$RUNNER_TEMP/libigraph/lib/libigraph.so.4"
+              make leiden-parity REFERENCE=reference PYTHON="$oracle"
+              ;;
+            grammar-pack)
+              uv sync --project reference --python 3.12 --frozen --group dev
+              make grammar-pack-parity REFERENCE=reference PYTHON="$oracle"
+              ;;
+            svn)
+              sudo apt-get update && sudo apt-get install -y subversion
+              uv sync --project reference --python 3.12 --frozen
+              make svn-parity REFERENCE=reference PYTHON="$oracle"
+              ;;
+            local-embeddings)
+              uv sync --project reference --python 3.12 --frozen --extra embeddings
+              make local-embedding-parity REFERENCE=reference PYTHON="$oracle" LOCAL_EMBEDDING_TARGET_DIR=target
+              ;;
             google)
               uv sync --project reference --python 3.12 --frozen --extra google-embeddings
               make google-embedding-parity REFERENCE=reference PYTHON="$oracle" GOOGLE_TARGET_DIR=target
@@ -134,6 +175,11 @@ jobs:
               uv sync --project reference --python 3.12 --frozen
               uv pip install --python "$oracle" --target "$RUNNER_TEMP/tiktoken" 'tiktoken==0.14.0'
               make tokenizer-parity REFERENCE=reference PYTHON="$oracle" TOKENIZER_REFERENCE_PACKAGES="$RUNNER_TEMP/tiktoken"
+              ;;
+            enrichment)
+              uv sync --project reference --python 3.12 --frozen --extra enrichment
+              uv pip install --python "$oracle" pyrefly==1.5.3
+              make enrichment-parity REFERENCE=reference PYTHON="$oracle" PYREFLY="$UV_PROJECT_ENVIRONMENT/bin/pyrefly"
               ;;
             svg)
               uv sync --project reference --python 3.12 --frozen --extra eval

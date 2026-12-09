@@ -43,7 +43,7 @@ class Commands:
         return subprocess.Popen(argv, *args, **kwargs)
 
 
-def worker(upstream, command, root):
+def worker(upstream, command, root, reference):
     import pytest
     sys.path.insert(0, str(upstream))
     # Pin the fixture file as well as the Python package.
@@ -51,7 +51,7 @@ def worker(upstream, command, root):
     class Route:
         def pytest_collection_modifyitems(self, items):
             for item in items:
-                item.module.subprocess = Commands(command, upstream if Path(command[0]).parent == Path(sys.executable).parent else None)
+                item.module.subprocess = Commands(command, upstream if reference else None)
     return pytest.main([str(upstream/"tests/test_cli_surface.py"), "-q", "--tb=line",
                         "-m", "cli_surface", "--basetemp", str(root/"repos"), "-p", "no:cacheprovider",
                         "--junitxml", str(root/"result.xml"), "-k",
@@ -78,10 +78,11 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--report", type=Path)
     parser.add_argument("--worker", type=Path)
+    parser.add_argument("--reference-worker", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     upstream, binary = args.upstream.resolve(), args.binary.resolve()
     if args.worker:
-        return worker(upstream, [str(binary)], args.worker)
+        return worker(upstream, [str(binary)], args.worker, args.reference_worker)
     pinned_reference(upstream)
     reference = Path(sys.executable).parent / "code-review-graph"
     with tempfile.TemporaryDirectory(prefix="crg-released-cli-") as tmp:
@@ -99,6 +100,8 @@ def main():
                        CRG_PARSE_EXECUTOR="serial", PYTHONHASHSEED="0")
             cmd = [sys.executable, "-B", str(Path(__file__).resolve()), "--upstream", str(upstream),
                    "--binary", str(exe), "--worker", str(folder)]
+            if name == "python":
+                cmd.append("--reference-worker")
             proc = subprocess.run(cmd, cwd=upstream, env=env, capture_output=True, timeout=650)
             if proc.returncode not in (0, 1) or not (folder/"result.xml").is_file():
                 raise RuntimeError(proc.stdout.decode(errors="replace")[-4000:]+proc.stderr.decode(errors="replace")[-2000:])

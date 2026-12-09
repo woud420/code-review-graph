@@ -112,11 +112,15 @@ def expected_native(observation, platform, source, python, binary):
     return {**observation, "stdout": "\n\n".join(rendered)}
 
 
-def witness(raw, platform, repo, source, executable, native, env):
+def printed_server(raw, platform):
     blocks = {label(section): section for section in raw["stdout"].split("\n\n")}
     payload = body(blocks[CONFIG[platform]])
-    server = (json.loads(payload)["mcpServers"] if platform == "claude" else
-              tomllib.loads(payload)["mcp_servers"])["code-review-graph"]
+    return (json.loads(payload)["mcpServers"] if platform == "claude" else
+            tomllib.loads(payload)["mcp_servers"])["code-review-graph"]
+
+
+def witness(raw, platform, repo, source, executable, native, env):
+    server = printed_server(raw, platform)
     argv = [server["command"], *server["args"]]
     require(argv == ([executable, "serve"] if native else [executable, "-m", "code_review_graph", "serve"]),
             f"wrong printed server invocation {argv!r}")
@@ -142,6 +146,7 @@ def witness(raw, platform, repo, source, executable, native, env):
     result = {"initialize": hello, "query": query, "tools": len(entries),
               "tools_list_sha256": hashlib.sha256(json.dumps(pages, sort_keys=True).encode()).hexdigest()}
     if platform == "codex":
+        blocks = {label(section): section for section in raw["stdout"].split("\n\n")}
         skill = body(blocks[SKILL + "SKILL.md"])
         examples = [shlex.split(line) for line in skill.splitlines() if ' status --repo "<repo-root>"' in line]
         wanted = ([*NATIVE_HELPER.split()] if native else PYTHON_HELPER.split())
@@ -173,6 +178,11 @@ def witness(raw, platform, repo, source, executable, native, env):
 def compare(reference, candidate, platform, repo, source, python, binary, env, native_env):
     try:
         require(reference["exit"] == 0, "reference preview failed")
+        # Console-script shebangs can select the python3 alias of the same pinned venv.
+        actual_python = Path(printed_server(reference, platform)["command"])
+        require(actual_python.is_absolute() and actual_python.parent.samefile(Path(python).absolute().parent)
+                and actual_python.samefile(python), "printed reference interpreter differs from the oracle")
+        python = str(actual_python)
         expected = expected_native(reference, platform, source, python, binary)
         if expected != candidate:
             return {"match": False, "expected_native": expected}
