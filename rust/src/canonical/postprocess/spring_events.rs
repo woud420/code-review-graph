@@ -32,6 +32,7 @@ pub(super) fn resolve(tx: &Transaction<'_>) -> Result<EventResolution> {
             "java",
             "",
             NodeRow {
+                literal_symbol: None,
                 test_file: false,
                 name: &name,
                 qualified: &target,

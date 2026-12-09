@@ -1,3 +1,4 @@
+mod calls;
 mod extract;
 mod grammar;
 
@@ -146,8 +147,9 @@ impl Registry {
                 .context("parsing custom language")?;
             let mut file = ParsedFile::default();
             file.syntax.custom_language = Some(language.name.clone());
-            language.extract(tree.root_node(), source, &mut file);
-            super::syntax::resolve_local_calls(&mut file);
+            let test_file = crate::model::test_file(&path.to_string_lossy(), None);
+            language.extract(tree.root_node(), source, test_file, &mut file);
+            calls::resolve(&mut file);
             Ok(file)
         })())
     }

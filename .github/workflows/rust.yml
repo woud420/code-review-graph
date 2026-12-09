@@ -52,7 +52,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - run: rustup component add rust-analyzer
+      - run: rustup component add rust-analyzer rust-src
       - run: cargo install --locked --git https://github.com/deterministic-machines/deslop-please --rev f678d10d6e6860e70900ceae919e2d769b0a11ae deslop-please
       - run: make architecture
 

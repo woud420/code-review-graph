@@ -1,9 +1,10 @@
 FROM rust:1.100.0-bookworm AS builder
 WORKDIR /build
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY rust/Cargo.toml rust/LICENSE rust/README.md ./rust/
+COPY rust/Cargo.toml rust/LICENSE rust/README.md rust/build.rs ./rust/
 COPY rust/assets ./rust/assets
 COPY rust/src ./rust/src
+COPY rust/vendor ./rust/vendor
 RUN cargo build --release --locked --bin code-review-graph --bin crg-daemon
 
 FROM debian:bookworm-slim

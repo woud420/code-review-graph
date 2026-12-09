@@ -59,7 +59,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = "4";
+const INDEX_VERSION: &str = "5";
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -256,7 +256,7 @@ pub fn index_sources(
             }
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
-                Some("1" | "2" | "3") => upgrade = true,
+                Some("1" | "2" | "3" | "4") => upgrade = true,
                 Some(INDEX_VERSION) => {}
                 _ => anyhow::bail!("unsupported native index version"),
             }
@@ -556,6 +556,7 @@ struct NodeRow<'a> {
     test_file: bool,
     name: &'a str,
     qualified: &'a str,
+    literal_symbol: Option<String>,
     kind: &'a str,
     parent: Option<&'a str>,
     start: usize,
@@ -608,7 +609,7 @@ fn write_node(
         WHERE nodes.file_hash!=excluded.file_hash")?
         .execute(params![node.kind,node.name,node.qualified,path,node.start as i64,node.end as i64,language,node.parent,
             declaration.params,declaration.returns,declaration.modifiers,node.test_file || node.kind=="Test",hash,extra,
-            node.qualified.split_once("::").map_or(node.qualified,|(_,s)|semantic_base(s)),doc,index_tokens(node.name,node.kind,path,node.parent)])?;
+            node.literal_symbol.as_deref().unwrap_or_else(||node.qualified.split_once("::").map_or(node.qualified,|(_,s)|semantic_base(s))),doc,index_tokens(node.name,node.kind,path,node.parent)])?;
     Ok(())
 }
 
@@ -888,6 +889,7 @@ impl Writer<'_> {
                 test_file,
                 name: path,
                 qualified: path,
+                literal_symbol: None,
                 kind: "File",
                 parent: None,
                 start: 1,
@@ -900,14 +902,24 @@ impl Writer<'_> {
                 }),
             },
         )?;
+        let qualify_symbol = |name: &str| {
+            if facts.syntax.custom_language.is_some() {
+                format!("{path}::{name}")
+            } else {
+                qualified(path, name)
+            }
+        };
         for symbol in &facts.symbols {
-            let qn = qualified(path, &symbol.name);
+            let lexical = facts.syntax.custom_names.get(&symbol.name);
+            let qn = qualify_symbol(&symbol.name);
             let identity = semantic_base(&symbol.name);
             let (parent, name) = identity
                 .rsplit_once('.')
                 .map_or((None, identity), |(p, n)| (Some(p), n));
             let json = facts.json.paths.get(&symbol.name);
-            let (parent, name) = if let Some(name) = facts.syntax.display_names.get(&symbol.name) {
+            let (parent, name) = if let Some(spelling) = lexical {
+                (spelling.parent.as_deref(), spelling.name.as_str())
+            } else if let Some(name) = facts.syntax.display_names.get(&symbol.name) {
                 (
                     facts
                         .syntax
@@ -981,6 +993,10 @@ impl Writer<'_> {
                     test_file,
                     name,
                     qualified: &qn,
+                    literal_symbol: lexical.map(|n| match &n.parent {
+                        Some(parent) => format!("{parent}.{}", n.name),
+                        None => n.name.clone(),
+                    }),
                     kind: &symbol.kind,
                     parent,
                     start: symbol.start_line,
@@ -1026,7 +1042,7 @@ impl Writer<'_> {
                             && syntax.and_then(|d| d.extra["csharp_namespace"].as_str())
                                 == Some(*p))))
             })
-            .map(|p| qualified(path, p))
+            .map(qualify_symbol)
             .unwrap_or_else(|| path.to_owned());
             if source.language != "rescript" || (parent.is_some() && symbol.kind != "Class") {
                 edge(
@@ -1265,10 +1281,11 @@ impl Writer<'_> {
                 if let Some((_, target)) = &claim {
                     extra["claimed_endpoint"] = serde_json::json!(target);
                 }
-                let bare = if matches!(
-                    source.language,
-                    "xslt" | "r" | "rescript" | "notebook" | "powershell" | "vbnet" | "robot"
-                ) {
+                let bare = if facts.syntax.custom_language.is_some()
+                    || matches!(
+                        source.language,
+                        "xslt" | "r" | "rescript" | "notebook" | "powershell" | "vbnet" | "robot"
+                    ) {
                     call.callee.as_str()
                 } else {
                     extra["csharp_raw_target"].as_str().unwrap_or(bare)

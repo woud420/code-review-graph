@@ -19,7 +19,9 @@ Use `--skip-flows` for a build with signatures and text search. Use `--skip-post
 
 The earlier `code-review-graph-rs` binary exposes the original proof interface. It stores a separate index in `.code-review-graph-rs/graph.db`. Its `query callers-of` and `query callees-of` commands report distinct symbols. The public binary's `query callers_of` and `query callees_of` also expose the individual call sites.
 
-Repository-specific languages can reuse a grammar compiled into the binary. In `.code-review-graph/languages.toml`, register the extensions, grammar, definition and call node types, and optional `name_field` according to the [configuration reference](https://github.com/tirth8205/code-review-graph/blob/7ba9d17ab6fd281026b914d8da4c0dc98d013474/docs/CUSTOM_LANGUAGES.md). Builds also recognize Svelte script blocks, Astro source through the TypeScript parser, and Laravel Blade import and Livewire directives. The Python reference has access to additional grammars from its language pack, including Erlang and Markdown.
+To index Erlang, Markdown, BibTeX or LaTeX, copy the relevant configuration from the upstream examples into `.code-review-graph/languages.toml` and run `code-review-graph build`. These four grammars ship in the binary. The configuration selects the file extensions and the syntax to index, including Erlang calls and imports, Markdown headings, BibTeX citation keys, and LaTeX sections and commands. Custom languages can also reuse the other grammars compiled into the binary. [Upstream configuration and examples](https://github.com/tirth8205/code-review-graph/blob/7ba9d17ab6fd281026b914d8da4c0dc98d013474/docs/CUSTOM_LANGUAGES.md).
+
+Builds also recognize Svelte script blocks, Astro source through the TypeScript parser, and Laravel Blade import and Livewire directives. Python's language pack offers additional configurable grammars.
 
 ## Platform integrations
 
@@ -42,6 +44,7 @@ make cutover REFERENCE=../crg-reference PYTHON=../crg-reference/.venv/bin/python
 ```
 
 - `make check` runs rustfmt, Clippy with warnings denied, type checks, and native tests. Process tests launch the public binary with an empty executable search path.
+- `make compare-custom_grammar_parity` compares the four documented custom grammars with the pinned Python release, including edits, deletion and updating an index originally built by Python. Set `REFERENCE` and `PYTHON` as above.
 - `make parity` compares the proof binary with pinned Python on rebuild, incremental rename, duplicate notification, deletion, restoration, and direct caller queries. It also checks the official MCP client, public build tool, language-specific fixtures, graph queries, search ranking, and the context history writer and reader. It exercises actual MCP rename previews and edits, adopted multilingual databases, visualization file bytes and evaluation reports from upstream CSVs. The whole-package check requires exact equality of the distinct bound caller–callee pairs across all 95 upstream Python modules.
 - `make graph-parity` builds two independent public v15 databases from those 95 modules. It compares file hashes, symbol spans, declarations, duplicate edges, certainty attributes, flow members and scores, and community assignments. Timestamps and storage-specific row IDs are excluded from this graph comparison.
 - `make rust-parity` runs the same nine graph comparisons on the native implementation’s own Cargo project.

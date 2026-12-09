@@ -73,6 +73,8 @@ def main():
         paths = sorted((corpus / "src").rglob("*.rs")) if (corpus / "Cargo.toml").is_file() else sorted(corpus.rglob("*.rs"))
         if (corpus / "Cargo.toml").is_file():
             paths.append(corpus / "Cargo.toml")
+            if (corpus / "build.rs").is_file():
+                paths.append(corpus / "build.rs")
         if not paths:
             raise ValueError(f"no Rust source in {corpus}")
     elif args.fixtures:

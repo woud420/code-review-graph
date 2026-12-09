@@ -251,6 +251,21 @@ impl<'a> CallEvidence<'a> {
         let method = raw.rsplit('.').next().unwrap_or(raw);
         if let Some(site) = self.facts.syntax.site(caller, raw, line) {
             let mut extra = site.extra.clone();
+            if self.facts.syntax.custom_language.is_some()
+                && let Some(base) = extra["collision_endpoint"].as_str()
+            {
+                let path = self.root.join(self.file);
+                let path = path.to_string_lossy();
+                extra["collision_endpoint"] = json!(format!("{path}::{base}"));
+                if let Some(targets) = extra["ambiguous_targets"].as_array_mut() {
+                    for target in targets {
+                        if let Some(name) = target.as_str() {
+                            *target = json!(format!("{path}::{name}"));
+                        }
+                    }
+                }
+                return extra;
+            }
             if self.source.language == "scala" && bound.is_none() && site.target.is_none() {
                 let prefix = format!("{raw}:S");
                 let path = self.root.join(self.file).to_string_lossy().into_owned();

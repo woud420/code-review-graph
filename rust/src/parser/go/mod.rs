@@ -252,22 +252,7 @@ pub fn extract(path: &Path, root: Node<'_>, s: &str) -> ParsedFile {
                     extra: var.map_or(Value::Null, |v| json!({"go_receiver":v})),
                     ..Default::default()
                 };
-                let is_test = name.starts_with("Test")
-                    || name.starts_with("test_")
-                    || name.ends_with("_test")
-                    || name.ends_with("_spec")
-                    || (test_file
-                        && matches!(
-                            name,
-                            "describe"
-                                | "it"
-                                | "test"
-                                | "beforeEach"
-                                | "afterEach"
-                                | "beforeAll"
-                                | "afterAll"
-                                | "suite"
-                        ));
+                let is_test = super::test_function(name, test_file);
                 add(
                     &mut f,
                     n,

@@ -1,6 +1,6 @@
 use super::Language;
 use crate::{
-    model::{ParsedFile, syntax::Definition},
+    model::{LexicalName, ParsedFile, syntax::Definition},
     parser::{
         extensions,
         syntax::{call, children, edge, qualified, text},
@@ -47,6 +47,46 @@ fn name_leaf<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
     (!value.is_empty() && !value.contains('\n') && value.chars().count() <= 256).then_some(value)
 }
 fn called<'a>(node: Node<'_>, source: &'a str) -> Option<&'a str> {
+    let first = node.child(0)?;
+    match first.kind() {
+        "identifier"
+        | "simple_identifier"
+        | "function"
+        | "scoped_identifier"
+        | "qualified_identifier"
+        | "qualified_name" => return Some(text(first, source)),
+        "attribute"
+        | "member_expression"
+        | "field_expression"
+        | "selector_expression"
+        | "navigation_expression"
+        | "member_access_expression"
+        | "conditional_access_expression" => {
+            for member in children(first).into_iter().rev() {
+                match member.kind() {
+                    "identifier"
+                    | "property_identifier"
+                    | "field_identifier"
+                    | "field_name"
+                    | "simple_identifier" => return Some(text(member, source)),
+                    "navigation_suffix" | "member_binding_expression" => {
+                        let leaf = if member.kind() == "navigation_suffix" {
+                            "simple_identifier"
+                        } else {
+                            "identifier"
+                        };
+                        if let Some(name) = children(member).into_iter().find(|n| n.kind() == leaf)
+                        {
+                            return Some(text(name, source));
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            return Some(text(first, source));
+        }
+        _ => {}
+    }
     for field in ["function", "callee", "expr", "name"] {
         let Some(mut callee) = node.child_by_field_name(field) else {
             continue;
@@ -95,21 +135,16 @@ impl Language {
                     .map(|v| text(v, s))
             })
     }
-    pub(super) fn extract(&self, root: Node<'_>, s: &str, file: &mut ParsedFile) {
-        let mut stack = vec![(root, String::new(), "<module>".to_owned())];
-        while let Some((n, mut scope, mut owner)) = stack.pop() {
+    pub(super) fn extract(&self, root: Node<'_>, s: &str, test_file: bool, file: &mut ParsedFile) {
+        let mut stack = vec![(root, String::new(), String::new(), "<module>".to_owned())];
+        while let Some((n, mut scope, mut container, mut owner)) = stack.pop() {
             let class = self.classes.iter().any(|ty| ty == n.kind());
             if (class || self.functions.iter().any(|ty| ty == n.kind()))
                 && let Some(name) = self.definition_name(n, s)
             {
-                let id = qualified(&scope, name);
                 let kind = if class {
                     "Class"
-                } else if name.starts_with("test_")
-                    || name.starts_with("Test")
-                    || name.ends_with("_test")
-                    || name.ends_with("_spec")
-                {
+                } else if crate::parser::test_function(name, test_file) {
                     "Test"
                 } else {
                     "Function"
@@ -139,15 +174,39 @@ impl Language {
                         ..Default::default()
                     }
                 };
+                let base = qualified(&scope, name);
+                let parent = (!scope.is_empty()).then_some(scope.as_str());
+                let signature = (
+                    kind,
+                    name,
+                    parent,
+                    &self.name,
+                    &declaration.params,
+                    &declaration.returns,
+                    &declaration.modifiers,
+                    test_file || kind == "Test",
+                );
+                let id = crate::parser::extensions::disambiguate(file, base.clone(), signature);
+                if container != scope {
+                    file.syntax.containers.insert(id.clone(), container.clone());
+                }
+                file.syntax.custom_names.insert(
+                    id.clone(),
+                    LexicalName {
+                        name: name.to_owned(),
+                        parent: (!scope.is_empty()).then(|| scope.clone()),
+                    },
+                );
                 extensions::declare(file, n, &id, kind, declaration);
                 if class {
-                    scope = id.clone();
+                    scope = base;
+                    container = id.clone();
                 }
                 owner = id;
             } else if self.calls.iter().any(|ty| ty == n.kind())
                 && let Some(raw) = called(n, s)
             {
-                call(file, n, &owner, raw.rsplit('.').next().unwrap_or(raw));
+                call(file, n, &owner, raw);
             } else if self.imports.iter().any(|ty| ty == n.kind()) {
                 let target = ["module", "name", "path", "source"]
                     .into_iter()
@@ -163,7 +222,7 @@ impl Language {
                 children(n)
                     .into_iter()
                     .rev()
-                    .map(|c| (c, scope.clone(), owner.clone())),
+                    .map(|c| (c, scope.clone(), container.clone(), owner.clone())),
             );
         }
     }

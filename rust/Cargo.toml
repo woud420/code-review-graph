@@ -7,7 +7,7 @@ default-run = "code-review-graph"
 license = "MIT"
 description = "Local incremental code graph with SQLite-backed caller queries"
 repository = "https://github.com/woud420/code-review-graph"
-include = ["src/**", "assets/**", "tests/*.rs", "Cargo.toml", "LICENSE", "README.md"]
+include = ["build.rs", "vendor/**", "src/**", "assets/**", "tests/*.rs", "Cargo.toml", "LICENSE", "README.md"]
 
 [[bin]]
 name = "code-review-graph"
@@ -82,6 +82,10 @@ tree-sitter-julia = "0.23.1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 tree-sitter-verilog = "1.0.3"
 tree-sitter-elixir = "0.3.5"
+tree-sitter-erlang = "=0.15.0"
+tree-sitter-language = "0.1"
+codebook-tree-sitter-latex = "=0.6.1"
+tree-sitter-md = "=0.5.1"
 tree-sitter-dart = "0.3.0"
 notify = "8"
 tree-sitter-scala = "0.26.13"
@@ -91,3 +95,6 @@ tree-sitter-perl = "1.1.2"
 tree-sitter-html = "0.23.2"
 serde_yaml_ng = "0.10"
 tree-sitter-powershell = "0.26.6"
+
+[build-dependencies]
+cc = "1.2"

@@ -51,7 +51,7 @@ PARITY_CASES := cfamily_parity java_parity java_events_parity rescript_modules_p
   installer_parity uninstall_parity bindings_parity client_assets_parity \
   install_options_parity hooks_parity http_parity update_parity \
   rust_scoped_parity worktree_parity doctor_parity watch_parity \
-  follow_symlinks_parity rust_project_parity language_coverage_parity visualize_parity \
+  follow_symlinks_parity rust_project_parity language_coverage_parity custom_grammar_parity visualize_parity \
   history_parity config_parity query_parity detect_parity \
   postprocess_parity search_parity
 PROOF_CASES := cfamily_parity java_parity php_parity lua_parity \

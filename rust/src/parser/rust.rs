@@ -39,22 +39,7 @@ pub(crate) fn attributes<'a>(node: Node<'_>, source: &'a str) -> impl Iterator<I
 }
 
 fn test(name: &str, node: Node<'_>, source: &str, test_file: bool) -> bool {
-    name.starts_with("test_")
-        || name.starts_with("Test")
-        || name.ends_with("_test")
-        || name.ends_with("_spec")
-        || (test_file
-            && matches!(
-                name,
-                "describe"
-                    | "it"
-                    | "test"
-                    | "beforeEach"
-                    | "afterEach"
-                    | "beforeAll"
-                    | "afterAll"
-                    | "suite"
-            ))
+    super::test_function(name, test_file)
         || attributes(node, source).any(|a| {
             matches!(
                 a,

@@ -205,6 +205,7 @@ pub(super) fn declarations(
         "hcl",
         sha,
         NodeRow {
+            literal_symbol: None,
             test_file,
             name: path,
             qualified: path,
@@ -225,6 +226,7 @@ pub(super) fn declarations(
             "hcl",
             sha,
             NodeRow {
+                literal_symbol: None,
                 test_file,
                 name,
                 qualified: &qn,

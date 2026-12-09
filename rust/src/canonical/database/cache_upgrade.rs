@@ -6,7 +6,7 @@ use std::fs;
 
 #[test]
 fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Result<()> {
-    for (index_version, legacy_cache) in [("1", 1), ("1", 2), ("2", 3), ("3", 4)] {
+    for (index_version, legacy_cache) in [("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6)] {
         let temp = tempfile::tempdir()?;
         let root = temp.path().canonicalize()?;
         let db = root.join(".code-review-graph/graph.db");

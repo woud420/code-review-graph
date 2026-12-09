@@ -8,6 +8,8 @@ pub struct SyntaxFacts {
     pub rust_module_items: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_language: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub custom_names: BTreeMap<String, super::LexicalName>,
     #[serde(default)]
     pub file: Value,
     #[serde(default)]

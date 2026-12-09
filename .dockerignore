@@ -4,9 +4,12 @@
 !rust-toolchain.toml
 !rust/
 !rust/Cargo.toml
+!rust/build.rs
 !rust/LICENSE
 !rust/README.md
 !rust/assets/
 !rust/assets/**
 !rust/src/
 !rust/src/**
+!rust/vendor/
+!rust/vendor/**

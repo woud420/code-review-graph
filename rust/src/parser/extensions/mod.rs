@@ -7,6 +7,7 @@ mod elixir;
 #[path = "scripting/gdscript.rs"]
 mod gdscript;
 mod identity;
+pub(super) use identity::disambiguate;
 #[path = "scripting/julia.rs"]
 mod julia;
 #[path = "jvm/kotlin.rs"]

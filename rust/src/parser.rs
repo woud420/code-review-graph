@@ -27,6 +27,27 @@ use crate::model::ParsedFile;
 
 mod python;
 
+fn test_function(name: &str, test_file: bool) -> bool {
+    name.starts_with("test_")
+        || name.starts_with("Test")
+        || name.ends_with("_test")
+        || name.ends_with("_spec")
+        || name.contains(".test.")
+        || name.contains(".spec.")
+        || (test_file
+            && matches!(
+                name,
+                "describe"
+                    | "it"
+                    | "test"
+                    | "beforeEach"
+                    | "afterEach"
+                    | "beforeAll"
+                    | "afterAll"
+                    | "suite"
+            ))
+}
+
 pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
     Path::new(path)
         .extension()

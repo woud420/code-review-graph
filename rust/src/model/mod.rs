@@ -120,6 +120,12 @@ pub struct Symbol {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LexicalName {
+    pub name: String,
+    pub parent: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Call {
     pub caller: String,
     pub callee: String,

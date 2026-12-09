@@ -1,4 +1,13 @@
 use tree_sitter::Language;
+
+unsafe extern "C" {
+    fn tree_sitter_bibtex() -> *const ();
+}
+
+// The vendored parser exports a static TSLanguage at Tree-sitter ABI 15.
+const BIBTEX: tree_sitter_language::LanguageFn =
+    unsafe { tree_sitter_language::LanguageFn::from_raw(tree_sitter_bibtex) };
+
 pub(super) fn get(name: &str) -> Option<Language> {
     Some(
         match name {
@@ -27,6 +36,10 @@ pub(super) fn get(name: &str) -> Option<Language> {
             "objc" => tree_sitter_objc::LANGUAGE,
             "bash" => tree_sitter_bash::LANGUAGE,
             "elixir" => tree_sitter_elixir::LANGUAGE,
+            "erlang" => tree_sitter_erlang::LANGUAGE,
+            "markdown" => tree_sitter_md::LANGUAGE,
+            "latex" => codebook_tree_sitter_latex::LANGUAGE,
+            "bibtex" => BIBTEX,
             "zig" => tree_sitter_zig::LANGUAGE,
             "powershell" => tree_sitter_powershell::LANGUAGE,
             "julia" => tree_sitter_julia::LANGUAGE,
