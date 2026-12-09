@@ -59,16 +59,10 @@ fn index<'t>(
     scopes: &mut HashMap<usize, Scope<'t>>,
 ) {
     let id = if is_scope(node) { node.id() } else { outer };
-    if let Some((name, d)) = definition(node)
-        && let Ok(key) = name.utf8_text(source)
+    if let Some((name, definition)) = definition(node)
+        && let Ok(name) = name.utf8_text(source)
     {
-        scopes
-            .entry(id)
-            .or_default()
-            .definitions
-            .entry(key)
-            .or_default()
-            .push(d);
+        scopes.entry(id).or_default().define(name, definition);
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
@@ -77,6 +71,18 @@ fn index<'t>(
 }
 
 impl<'t> Scope<'t> {
+    fn define(&mut self, name: &'t str, definition: Definition<'t>) {
+        self.definitions.entry(name).or_default().push(definition);
+    }
+
+    fn query(&mut self, receiver: Node<'t>, source: &'t [u8]) -> bool {
+        if self.spent >= CONTEXT_LIMIT {
+            return false;
+        }
+        self.expr(receiver, source);
+        true
+    }
+
     fn expr(&mut self, n: Node<'t>, source: &'t [u8]) {
         if self.spent > CONTEXT_LIMIT || !self.inferred.insert(n.id()) {
             return;
@@ -201,10 +207,8 @@ pub(super) fn unavailable(
             continue;
         };
         let state = scopes.entry(context.id()).or_default();
-        if state.spent >= CONTEXT_LIMIT {
+        if !state.query(receiver, source) {
             blocked.insert(offset);
-        } else {
-            state.expr(receiver, source);
         }
     }
     blocked
