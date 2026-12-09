@@ -8,6 +8,9 @@ import sys
 import tempfile
 
 from differential import git, new_repo, verify_source
+from enrichment_branches import compare_branches
+from enrichment_budget import compare_budget
+from enrichment_mappings import compare_mappings
 from enrichment_package import compare_package
 from mcp_contract import WireClient
 from public_parity import run
@@ -186,6 +189,9 @@ def main():
                 assert observation["exit"] == 0, observation
                 observations.append(("Jedi enrichment: resolved 1 calls in 1 files" in observation["stderr"],compare(edges(data/"graph.db"))))
             assert observations[0] == observations[1] and observations[0][0] == ((enabled or flag) and not disabled), observations
+        compare_budget(base, impls)
+        compare_branches(base, impls)
+        compare_mappings(base, impls)
         compare_arguments(base, impls)
         compare_package(upstream, native, env, ref)
         print("Python receiver calls match for opt-in, full build, incremental factory retarget, unchanged test file, no-op, ignored target, explicit disable, CLI environment precedence, cross-file argument inference, and comprehension scope.")

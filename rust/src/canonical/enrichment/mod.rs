@@ -1,4 +1,7 @@
 mod arguments;
+mod branches;
+mod budget;
+mod mapping;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
@@ -7,6 +10,26 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::{env, fs, process::Command};
 use tree_sitter::{Node, Parser};
+
+// Jedi 0.20 limits inference per syntax context for the lifetime of a Script.
+const CONTEXT_LIMIT: usize = 300;
+
+fn is_scope(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "function_definition" | "class_definition" | "lambda" | "module"
+    )
+}
+
+fn contains(outer: Node<'_>, inner: Node<'_>) -> bool {
+    outer.start_byte() <= inner.start_byte() && inner.end_byte() <= outer.end_byte()
+}
+
+fn receiver_at(root: Node<'_>, offset: usize) -> Option<Node<'_>> {
+    root.named_descendant_for_byte_range(offset, offset + 1)?
+        .parent()?
+        .child_by_field_name("object")
+}
 
 struct Site {
     line: i64,
@@ -40,10 +63,7 @@ fn in_comprehension_filter(site: Node<'_>, receiver: &str, source: &[u8]) -> boo
                             .is_some_and(|left| binds(left, receiver, source))
                 });
         }
-        if matches!(
-            node.kind(),
-            "function_definition" | "class_definition" | "module" | "lambda"
-        ) {
+        if is_scope(node) {
             break;
         }
         ancestor = node.parent();
@@ -105,8 +125,13 @@ fn caller(db: &Connection, source: &str, site: &Site) -> Result<String> {
         params![source,site.line], |r| r.get::<_,String>(0)).optional()?.unwrap_or_else(||source.to_owned()))
 }
 
-fn refine(db: &Connection, source: &str, site: &Site, target: &str) -> Result<Option<bool>> {
-    let caller = caller(db, source, site)?;
+enum Existing {
+    Bound,
+    Bare(i64),
+    Missing,
+}
+
+fn existing(db: &Connection, caller: &str, site: &Site) -> Result<Existing> {
     let mut statement = db.prepare_cached("SELECT id,target_qualified,json_extract(extra,'$.bare_call_target') FROM edges WHERE kind='CALLS' AND source_qualified=? AND line=?")?;
     let mut rows = statement.query(params![caller, site.line])?;
     let mut bare = None;
@@ -122,18 +147,27 @@ fn refine(db: &Connection, source: &str, site: &Site, target: &str) -> Result<Op
             .rsplit_once("::")
             .is_some_and(|(_, n)| n.rsplit('.').next() == Some(&site.method))
         {
-            return Ok(None);
+            return Ok(Existing::Bound);
         }
         if name == site.method && bare.is_none() {
             bare = Some(row.get::<_, i64>(0)?);
         }
     }
-    if let Some(id) = bare {
+    Ok(bare.map_or(Existing::Missing, Existing::Bare))
+}
+
+fn refine(db: &Connection, source: &str, site: &Site, target: &str) -> Result<Option<bool>> {
+    let caller = caller(db, source, site)?;
+    let state = existing(db, &caller, site)?;
+    if matches!(state, Existing::Bound) {
+        return Ok(None);
+    }
+    if let Existing::Bare(id) = state {
         db.execute("UPDATE edges SET target_qualified=?1, extra=json_set(json_remove(coalesce(extra,'{}'),'$.bare_call_target'),'$.call_resolution','jedi'), target_resolution='direct' WHERE id=?2", params![target,id])?;
     } else {
         db.execute("INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,extra,target_resolution,updated_at) VALUES ('CALLS',?1,?2,?3,?4,'{\"call_resolution\":\"jedi\"}','direct',unixepoch('subsec'))",params![caller,target,source,site.line])?;
     }
-    Ok(Some(bare.is_some()))
+    Ok(Some(matches!(state, Existing::Bare(_))))
 }
 
 fn analyze(db: &Connection, root: &Path, binary: &Path, full: bool) -> Result<Value> {
@@ -149,6 +183,7 @@ fn analyze(db: &Connection, root: &Path, binary: &Path, full: bool) -> Result<Va
     let mut parser = Parser::new();
     parser.set_language(&tree_sitter_python::LANGUAGE.into())?;
     let mut pending = BTreeMap::new();
+    let mut had_candidates = false;
     let mut stmt = db.prepare(sql)?;
     for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
         let path = PathBuf::from(row?);
@@ -158,13 +193,39 @@ fn analyze(db: &Connection, root: &Path, binary: &Path, full: bool) -> Result<Va
         if let Some(tree) = parser.parse(&source, None) {
             let mut sites = BTreeMap::new();
             calls(tree.root_node(), &source, &names, &mut sites);
+            if sites.is_empty() {
+                continue;
+            }
+            had_candidates = true;
+            let src = path.to_str().context("non-UTF-8 source path")?;
+            let mut pending_sites = BTreeMap::new();
+            for (offset, site) in sites {
+                if !matches!(
+                    existing(db, &caller(db, src, &site)?, &site)?,
+                    Existing::Bound
+                ) {
+                    pending_sites.insert(offset, site);
+                }
+            }
+            let mut sites = pending_sites;
+            let syntax = tree.root_node();
+            let bindings = branches::Bindings::new(syntax, &source);
+            let mut blocked = budget::unavailable(syntax, &source, &sites);
+            blocked.extend(mapping::unavailable(syntax, &source, &sites, &bindings));
+            sites.retain(|offset, _| {
+                !blocked.contains(offset)
+                    && !receiver_at(syntax, *offset).is_some_and(|n| bindings.blocks_receiver(n))
+            });
             if !sites.is_empty() {
                 pending.insert(path.strip_prefix(root)?.to_owned(), sites);
             }
         }
     }
-    if pending.is_empty() {
+    if !had_candidates {
         return Ok(json!({"resolved":0,"files":0}));
+    }
+    if pending.is_empty() {
+        return Ok(json!({"resolved":0,"refined":0,"files":0,"errors":0}));
     }
     let temp = tempfile::tempdir()?;
     // Use an explicit empty config and skip interpreter discovery on reviewed projects.
