@@ -174,6 +174,9 @@ impl<'s> Extractor<'s> {
                     for spec in children(entry) {
                         if let Some(local) = spec.child_by_field_name("name") {
                             let name = spec.child_by_field_name("alias").unwrap_or(local);
+                            if self.name(name) == "default" {
+                                self.file.typescript.named_default_export = true;
+                            }
                             self.export(self.name(name), self.name(local), module);
                         }
                     }

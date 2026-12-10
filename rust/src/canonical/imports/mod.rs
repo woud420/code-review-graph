@@ -1,4 +1,5 @@
 pub(crate) mod rust;
+pub(super) mod typescript;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};

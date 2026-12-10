@@ -125,6 +125,8 @@ Next: code-review-graph detect-changes --brief, or ask your assistant "Review my
 
 The CLI summary and the MCP build result’s `total_edges` count every edge emitted while parsing the files in that build or update. Two calls to the same function on one line can contribute two edges to the summary and one stored edge. Use `code-review-graph status --json` to see the graph’s stored edge count.
 
+On an incremental update, the MCP build result lists the changed files and the dependents it reparsed. A caller can reconnect to a restored TypeScript export even when its file is outside that list. The `flows_detected` field counts the flows the update retraced and stored. Unaffected flows remain available to query.
+
 If it finds no source files, it prints `Warning: no source files found under <root>. Is this the project root?` on stderr instead; run it from the project root, or pass `--repo`.
 
 If some files fail to parse, the build or update result has status `partial` and its summary names the files. Their previous graph rows are kept. The CLI also prints a `Warning:` line for them on stderr.

@@ -1,10 +1,12 @@
 mod aop;
+mod claims;
 mod communities;
 
 pub fn igraph_available() -> bool {
     communities::available()
 }
 mod cpp;
+pub(super) mod flow_changes;
 mod flows;
 pub use flows::{RemovedFlowNode, conventional_entry, removed_flow_scores};
 mod fts;
@@ -347,7 +349,7 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
         report.bare_test_sources_resolved = test_sources;
         report.cpp_scoped_edges_resolved = cpp::scoped_calls(tx, &entities)?;
     }
-    rust::settle_claims(tx)?;
+    claims::settle(tx)?;
     tx.execute_batch(include_str!("../certainty.sql"))?;
     if !stages.resolve {
         return Ok(report);
@@ -369,7 +371,12 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
         let links = edges(tx)?;
         if stages.flows {
             let stage = std::time::Instant::now();
-            report.flows_detected = flows::store(tx, &entities, &links)?;
+            let candidates = if full {
+                None
+            } else {
+                flow_changes::retrace(tx)?
+            };
+            report.flows_detected = flows::store(tx, &entities, &links, candidates.as_ref())?;
             report
                 .timing
                 .insert("flows_s".into(), stage.elapsed().as_secs_f64());
@@ -386,7 +393,7 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
 }
 
 pub fn refresh_flows(tx: &Transaction<'_>) -> Result<usize> {
-    flows::store(tx, &nodes(tx)?, &edges(tx)?)
+    flows::store(tx, &nodes(tx)?, &edges(tx)?, None)
 }
 
 pub fn refresh_communities(tx: &Transaction<'_>) -> Result<usize> {

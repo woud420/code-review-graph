@@ -62,6 +62,21 @@ def stored_counts(db, repo):
     return db.execute("SELECT count(*),sum(file_path=?) FROM edges", (fixture,)).fetchone()
 
 
+def stored_flows(db, repo):
+    paths = {}
+    for flow_id, entry, member in db.execute(
+        "SELECT f.id,e.qualified_name,n.qualified_name FROM flows f "
+        "LEFT JOIN nodes e ON e.id=f.entry_point_id JOIN json_each(f.path_json) j "
+        "LEFT JOIN nodes n ON n.id=j.value ORDER BY f.id,j.key"
+    ):
+        assert entry and member, ("flow points to a removed node", flow_id, entry, member)
+        entry = entry.removeprefix(f"{repo}/")
+        old_id, path = paths.setdefault(entry, (flow_id, []))
+        assert old_id == flow_id, ("duplicate flow", entry, old_id, flow_id)
+        path.append(member.removeprefix(f"{repo}/"))
+    return paths
+
+
 def run(server, repo, env):
     client = WireClient(server+["serve","--repo",str(repo)],repo,env)
     results={}
@@ -71,16 +86,30 @@ def run(server, repo, env):
         client.send({"method":"notifications/initialized"})
         for name, args in [("raw build",{"full_rebuild":True,"postprocess":"none"}),
                            ("raw no-op",{"postprocess":"none"}),("full build",{"full_rebuild":True}),
-                           ("minimal no-op",{}),("repeated edit",{"postprocess":"minimal"}),
+                           ("minimal no-op",{}),("repeated edit",{"postprocess":"full"}),
                            ("repeated no-op",{"postprocess":"minimal"}),
-                           ("changed",{"postprocess":"minimal"})]:
+                           ("no-flow file",{}),("delete flows",{}),
+                           ("changed",{"postprocess":"minimal"}),
+                           ("deferred C# bind",{"postprocess":"minimal"}),
+                           ("retrace C# flows",{}),("clean C# no-op",{})]:
             if name == "repeated edit":
                 (repo / "repeated.py").write_text(REPEATED_CALLS.replace(
                     "return self.score, self.score", "return self.score, self.score, self.score"))
                 git(repo, "commit", "-qam", "read property three times")
+            if name == "no-flow file":
+                (repo / "leaf.py").write_text("def leaf(): return 1\n")
+                git(repo, "add", "leaf.py")
+                git(repo, "commit", "-qm", "add leaf")
+            if name == "delete flows":
+                git(repo, "rm", "-q", "repeated.py")
+                git(repo, "commit", "-qm", "delete flow entry points")
             if name=="changed":
                 (repo/"lib.ts").write_text(FILES["lib.ts"].replace("target","renamed"))
                 git(repo,"commit","-qam","rename")
+            if name == "deferred C# bind":
+                (repo / "Deferred.cs").write_text("class Deferred { void Start() { End(); } void End() {} }\n")
+                git(repo, "add", "Deferred.cs")
+                git(repo, "commit", "-qm", "add scoped C# call")
             answer=client.call("tools/call",{"name":"build_or_update_graph_tool","arguments":args})["response"]["result"]
             if answer.get("isError") or "structuredContent" not in answer:
                 raise AssertionError(f"{name}: {answer}")
@@ -99,13 +128,49 @@ def run(server, repo, env):
                     baseline = stored_counts(db, repo)
                     # Two regular calls, one property read and both sides of the test call repeat.
                     assert value["total_edges"] == baseline[0] + 5, (value["total_edges"], baseline)
+                    if name == "full build":
+                        first_flows = stored_flows(db, repo)
+                        assert {qn: path for qn, (_, path) in first_flows.items()} == {
+                            "client.ts::caller": ["client.ts::caller", "lib.ts::target"],
+                            "repeated.py::Left.read": ["repeated.py::Left.read", "repeated.py::Left.score"],
+                            "repeated.py::regular": ["repeated.py::regular", "repeated.py::Left.run"],
+                        }, first_flows
                 elif name in ("repeated edit", "repeated no-op"):
                     assert stored_counts(db, repo) == baseline
                     if name == "repeated edit":
                         assert value["files_updated"] == 1 and value["changed_files"] == ["repeated.py"], value
                         assert value["total_edges"] == baseline[1] + 6, (value["total_edges"], baseline)
+                        edited_flows = stored_flows(db, repo)
+                        assert value["flows_detected"] == 2, value
+                        assert {qn: path for qn, (_, path) in edited_flows.items()} == {
+                            qn: path for qn, (_, path) in first_flows.items()
+                        }, edited_flows
+                        assert edited_flows["client.ts::caller"] == first_flows["client.ts::caller"]
+                        print(f"{Path(server[0]).name} re-traced {value['flows_detected']} of "
+                              f"{len(edited_flows)} stored flows after the property edit. "
+                              "The unrelated flow kept its ID and path.",
+                              flush=True)
                     else:
                         assert value["files_updated"] == value["total_edges"] == 0, value
+                        assert stored_flows(db, repo) == edited_flows
+                elif name == "no-flow file":
+                    assert value["flows_detected"] == 0 and stored_flows(db, repo) == edited_flows
+                elif name == "delete flows":
+                    assert value["flows_detected"] == 0
+                    assert stored_flows(db, repo) == {"client.ts::caller": edited_flows["client.ts::caller"]}
+                elif name in ("deferred C# bind", "retrace C# flows", "clean C# no-op"):
+                    dirty = db.execute("SELECT value FROM metadata WHERE key='csharp_flows_dirty'").fetchone()
+                    if name == "deferred C# bind":
+                        assert dirty == ("1",) and "flows_detected" not in value, value
+                    elif name == "retrace C# flows":
+                        csharp_flows = stored_flows(db, repo)
+                        assert dirty is None and value["files_updated"] == 0
+                        assert value["postprocess_level"] == "full" and value["flows_detected"] == len(csharp_flows)
+                        assert csharp_flows["Deferred.cs::Deferred.Start"][1] == [
+                            "Deferred.cs::Deferred.Start", "Deferred.cs::Deferred.End"]
+                    else:
+                        assert dirty is None and value["postprocess_level"] == "minimal"
+                        assert "flows_detected" not in value and stored_flows(db, repo) == csharp_flows
             graph["updated_at"]="verified database write time"
             graph["age_seconds"]="measured age"
             results[name]=value

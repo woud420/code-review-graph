@@ -23,7 +23,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use sha2::{Digest, Sha256};
 
 use crate::{graph::Graph, model::ParsedFile};
-use imports::import_target;
+use imports::{import_target, typescript};
 use source::{Declaration, Source};
 
 #[derive(Debug)]
@@ -44,6 +44,7 @@ pub struct IndexReport {
     pub base: Option<String>,
     pub jedi_enrichment: serde_json::Value,
     pub interrupted: bool,
+    pub retraced_dirty_flows: bool,
     pub freshness_advanced: bool,
     pub communities_affected: bool,
     pub changed_files: Vec<String>,
@@ -63,7 +64,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "8" } else { "7" };
+const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "10" } else { "9" };
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -293,9 +294,9 @@ pub fn index_sources(
             }
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
-                Some("1" | "2" | "3" | "4" | "5") => upgrade = true,
-                Some("6" | "7") if cfg!(crg_full_grammars) => upgrade = true,
-                Some("6" | "8") if !cfg!(crg_full_grammars) => anyhow::bail!(
+                Some("1" | "2" | "3" | "4" | "5" | "7") => upgrade = true,
+                Some("6" | "8" | "9") if cfg!(crg_full_grammars) => upgrade = true,
+                Some("6" | "8" | "10") if !cfg!(crg_full_grammars) => anyhow::bail!(
                     "this graph requires the full grammar pack; use a release build to update it"
                 ),
                 Some(INDEX_VERSION) => {}
@@ -571,11 +572,15 @@ pub fn index_sources(
     } else {
         (0, 0)
     };
-    let effective_level = if !changed && !interrupted && level == postprocess::Level::Full {
-        postprocess::Level::Minimal
-    } else {
-        level
-    };
+    let retraced_dirty_flows = !changed
+        && level == postprocess::Level::Full
+        && metadata(&tx, "csharp_flows_dirty")?.as_deref() == Some("1");
+    let effective_level =
+        if !changed && !interrupted && !retraced_dirty_flows && level == postprocess::Level::Full {
+            postprocess::Level::Minimal
+        } else {
+            level
+        };
     let emitted_edges = if changed {
         tx.query_row(
             "SELECT coalesce(sum(occurrences),0) FROM imported",
@@ -631,6 +636,7 @@ pub fn index_sources(
         embeddings: embeddings::Refresh::NotRequested,
         base: if full { None } else { base },
         interrupted,
+        retraced_dirty_flows,
         freshness_advanced,
         communities_affected: communities_affected
             || !full && changed_files.iter().any(|p| !root.join(p).exists()),
@@ -860,7 +866,6 @@ impl Writer<'_> {
                     communities_affected=tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE file_path=? AND community_id IS NOT NULL)",[path], |r|r.get(0))?;
                 }
                 tx.execute("INSERT INTO affected VALUES(?)", [path])?;
-                tx.execute("DELETE FROM nodes WHERE file_path=?", [path])?;
             }
             digests.insert(relative.as_str(), sha);
         }
@@ -871,11 +876,13 @@ impl Writer<'_> {
                 tx.execute("DELETE FROM embeddings WHERE qualified_name IN(SELECT qualified_name FROM nodes WHERE file_path=?)",[path])?;
             }
             tx.execute("INSERT INTO affected VALUES(?)", [path])?;
-            tx.execute("DELETE FROM nodes WHERE file_path=?", [path])?;
         }
+        tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected")?;
         if !full {
-            tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected; WITH RECURSIVE deps(file) AS (
-                SELECT file FROM affected UNION SELECT e.file_path FROM edges e JOIN deps d ON e.target_qualified=d.file
+            typescript::dependents(tx)?;
+            tx.execute_batch("WITH RECURSIVE deps(file) AS (
+                SELECT file FROM original_changes WHERE file NOT IN (SELECT file FROM script_changes)
+                UNION SELECT e.file_path FROM edges e JOIN deps d ON e.target_qualified=d.file
                    WHERE e.kind='IMPORTS_FROM'
             ) INSERT OR IGNORE INTO affected SELECT file FROM deps")?;
         }
@@ -898,6 +905,13 @@ impl Writer<'_> {
                   AND (e.kind='IMPORTS_FROM' OR json_extract(e.extra,'$.receiver_constant')=1)",
             )?;
         }
+        if !full {
+            postprocess::flow_changes::capture(tx, old.keys())?;
+        }
+        tx.execute(
+            "DELETE FROM nodes WHERE file_path IN (SELECT file FROM original_changes)",
+            [],
+        )?;
         let mut affected: Vec<String> = tx
             .prepare("SELECT file FROM affected ORDER BY file")?
             .query_map([], |r| r.get(0))?
@@ -933,6 +947,9 @@ impl Writer<'_> {
         }
         let hcl_counts = self.hcl.counts(tx, full)?;
         replace_edges(tx)?;
+        if !full {
+            postprocess::flow_changes::remap(tx)?;
+        }
         for path in old.keys() {
             tx.execute("DELETE FROM edges WHERE kind='IMPORTS_FROM' AND target_qualified=? AND json_extract(extra,'$.robot_setting')='resource'", [path])?;
         }
@@ -945,9 +962,7 @@ impl Writer<'_> {
         {
             notebook::resolve_imports(tx, self.root, self.paths)?;
         }
-        if !full {
-            csharp::rebind(tx, self.staging, self.root)?;
-        }
+        csharp::rebind(tx, self.staging, self.root, full)?;
         Ok((
             if full { files.len() } else { affected.len() },
             deleted,
@@ -1266,6 +1281,11 @@ impl Writer<'_> {
                 1,
             )?;
         }
+        let script_targets = if typescript::script(source.language) {
+            self.script_import_targets(relative, facts)?
+        } else {
+            BTreeMap::new()
+        };
         for (caller, name, line) in &facts.typescript.references {
             let target = if facts
                 .symbols
@@ -1273,6 +1293,8 @@ impl Writer<'_> {
                 .any(|s| s.name == *name && !s.name.contains('.'))
             {
                 qualified(path, name)
+            } else if let Some((_, target)) = script_targets.get(name) {
+                target.clone()
             } else if let Some(binding) = facts.imports.iter().find(|b| b.local == *name) {
                 import_target(relative, &binding.module, source.language, paths)
                     .or_else(|| ts_paths.resolve(relative, &binding.module, |p| paths.contains(p)))
@@ -1352,7 +1374,10 @@ impl Writer<'_> {
             let line = usize::try_from(row.get::<_, i64>(2)?)?;
             let file: String = row.get(3)?;
             let symbol: String = row.get(4)?;
-            let target = rust_target(&raw)
+            let target = script_targets
+                .get(&raw)
+                .map(|(_, target)| target.clone())
+                .or_else(|| rust_target(&raw))
                 .unwrap_or_else(|| qualified(&root.join(&file).to_string_lossy(), &symbol));
             let extra = if row.get::<_, bool>(6)? {
                 serde_json::json!({"python_property_read":true})
@@ -1393,7 +1418,10 @@ impl Writer<'_> {
                     ])?;
                     continue;
                 }
-                let claim = source.claimed_call(root, relative, call, facts, paths);
+                let claim = script_targets
+                    .get(&call.callee)
+                    .cloned()
+                    .or_else(|| source.claimed_call(root, relative, call, facts, paths));
                 let bare = claim
                     .as_ref()
                     .map(|(name, _)| name.as_str())

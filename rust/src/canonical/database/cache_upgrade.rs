@@ -143,3 +143,40 @@ fn proof_index_recovers_old_parser_facts_on_incremental_update() -> Result<()> {
     assert_eq!(graph.sync(&root, false)?.files_parsed, 0);
     Ok(())
 }
+
+#[test]
+fn existing_public_index_drops_legacy_reexport_edges_on_upgrade() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let db = root.join(".code-review-graph/graph.db");
+    let barrel = root.join("barrel.ts");
+    let origin = root.join("origin.ts");
+    fs::write(&origin, "export function work() {}")?;
+    fs::write(&barrel, "export {work} from './origin'")?;
+    index(&root, &db, true, Level::None, false)?;
+    let canonical = Connection::open(&db)?;
+    let old_version = if cfg!(crg_full_grammars) { "8" } else { "7" };
+    canonical.execute(
+        "UPDATE metadata SET value=? WHERE key='rust_index_version'",
+        [old_version],
+    )?;
+    canonical.execute(
+        "INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,extra,updated_at)
+         VALUES('IMPORTS_FROM',?1,?2,?1,1,'{}',0)",
+        [barrel.to_str().unwrap(), origin.to_str().unwrap()],
+    )?;
+    assert!(index(&root, &db, false, Level::None, false)?.full);
+    assert_eq!(
+        canonical.query_row(
+            "SELECT count(*) FROM edges WHERE kind='IMPORTS_FROM'",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        0
+    );
+    assert_eq!(
+        index(&root, &db, false, Level::None, false)?.files_parsed,
+        0
+    );
+    Ok(())
+}

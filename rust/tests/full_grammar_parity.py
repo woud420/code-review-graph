@@ -123,16 +123,16 @@ def upgrade_compact(compact, full, repo, data, env, reference):
     env = env | {"CRG_HOME": str(data.parent / "compact-home")}
     before = graph_for([str(compact)], "build", repo, data, env)
     langs = {lang for _, _, lang in map(json.loads, before["files"])}
-    assert "custom_haskell" not in langs and "python" in langs and versions() == ("7", 9)
+    assert "custom_haskell" not in langs and "python" in langs and versions() == ("9", 9)
     upgraded = graph_for([str(full)], "update", repo, data, env)
     compare(reference, upgraded, "compact-to-full persistent update")
-    assert versions() == ("8", 10)
+    assert versions() == ("10", 10)
     noop = graph_for([str(full)], "update", repo, data, env)
     compare(upgraded, noop, "full persistent reopen")
     rejected = subprocess.run([str(compact), "update", "--repo", str(repo), "--data-dir", str(data), "-q"],
                               env=env, cwd=repo, text=True, capture_output=True, timeout=45)
     assert rejected.returncode != 0 and "full grammar pack" in rejected.stderr, rejected
-    assert versions() == ("8", 10) and read_graph(data / "graph.db", repo) == {
+    assert versions() == ("10", 10) and read_graph(data / "graph.db", repo) == {
         key: value for key, value in upgraded.items() if key != "node_languages"
     }
     print("compact native index upgraded and reopened; compact downgrade rejected with public graph intact", flush=True)

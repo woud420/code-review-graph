@@ -275,12 +275,10 @@ impl<'a> Source<'a> {
                         *result.imports.entry((line, name.to_owned())).or_default() += 1;
                     }
                 }
-                "import_statement" | "export_statement" => {
+                "import_statement" => {
                     if let Some(module) = field(node, "source", source) {
                         let module = module.trim_matches(['\'', '"']).to_owned();
-                        // Re-exports invalidate importers, but only import statements emit parser edges.
-                        *result.imports.entry((line, module)).or_default() +=
-                            i64::from(node.kind() == "import_statement");
+                        *result.imports.entry((line, module)).or_default() += 1;
                     }
                 }
                 _ => {}
@@ -297,7 +295,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn import_counts_follow_statements_and_keep_reexport_dependencies() -> Result<()> {
+    fn import_counts_follow_import_statements() -> Result<()> {
         for (file, code, expected) in [
             (
                 "sample.py",
@@ -312,7 +310,7 @@ mod tests {
             (
                 "sample.ts",
                 "import 'item'; export * from 'item'; import 'item'; export * from 'other';",
-                vec![("item", 2), ("other", 0)],
+                vec![("item", 2)],
             ),
         ] {
             let source = Source::parse(Path::new(file), code)?;

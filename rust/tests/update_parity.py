@@ -10,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-from differential import git
+from canonical_parity import read_graph
+from differential import FILES as REEXPORT_FILES, git, new_repo
 from mcp_contract import WireClient
 from public_parity import pinned_reference, run
 
@@ -80,6 +81,61 @@ def action(command, root, env, args, tool=False):
         client.close()
 
 
+def compare_reexport_updates(directory, ref, refenv, binary, env):
+    root = directory / "reexport"
+    new_repo(root, REEXPORT_FILES)
+    previous = {}
+    target, barrel = REEXPORT_FILES["fee.ts"], REEXPORT_FILES["barrel.ts"]
+    phases = [
+        ("build", None, None, []),
+        ("rename target", "fee.ts", target.replace("calculateFee", "computeFee"), ["client.ts", "use.ts"]),
+        ("restore target", "fee.ts", target, ["client.ts"]),
+        ("rename alias", "barrel.ts", barrel.replace("as fee", "as renamed"), ["use.ts"]),
+        ("restore alias", "barrel.ts", barrel, ["use.ts"]),
+        ("no-op", None, None, []),
+    ]
+    for phase, edited, source, expected_dependents in phases:
+        if edited:
+            (root / edited).write_text(source)
+            git(root, "commit", "-qam", phase)
+        observations = []
+        for label, command, settings in (("python", ref, refenv), ("rust", [str(binary)], env)):
+            data = directory / f"reexport-{label}"
+            result = action(command, root, dict(settings, CRG_DATA_DIR=str(data)),
+                            {"full_rebuild": phase == "build"}, tool=True)
+            assert result["status"] == "ok", (phase, result)
+            changed = sorted(result.get("changed_files", []))
+            dependents = sorted(result.get("dependent_files", []))
+            if phase != "build":
+                assert changed == ([edited] if edited else []), (phase, label, changed)
+                assert dependents == expected_dependents, (phase, label, dependents)
+            count = result["files_parsed"] if phase == "build" else result["files_updated"]
+            report = dict(changed=changed, dependents=dependents, files=count,
+                          nodes=result["total_nodes"], edges=result["total_edges"])
+            database = data / "graph.db"
+            graph = read_graph(database, root)
+            with sqlite3.connect(database) as conn:
+                # A changed file gets a new node ID. An unchanged dependent gets new edges.
+                # Reconnecting a stored call leaves both IDs intact.
+                row_ids = {Path(path).name: (node, edge) for path, node, edge in conn.execute(
+                    "SELECT n.file_path, n.id, min(e.id) FROM nodes n LEFT JOIN edges e "
+                    "ON e.file_path=n.file_path WHERE n.kind='File' GROUP BY n.id"
+                )}
+            if phase != "build":
+                rewritten = sorted(path for path, ids in row_ids.items() if previous[label].get(path) != ids)
+                assert rewritten == sorted(changed + dependents), (phase, label, rewritten, report)
+            previous[label] = row_ids
+            observations.append((report, graph))
+        (expected, oracle), (actual, native) = observations
+        assert actual == expected, (phase, expected, actual)
+        for group, expected_rows in oracle.items():
+            actual_rows = native[group]
+            assert actual_rows == expected_rows, (
+                phase, group, expected_rows - actual_rows, actual_rows - expected_rows,
+            )
+        print(f"Re-export {phase}: {actual['files']} files, {actual['edges']} edges, dependents {actual['dependents']}")
+
+
 def tokenizer_vocabulary(path):
     if path is None:
         import tomllib
@@ -123,6 +179,7 @@ def main():
             FASTMCP_LOG_LEVEL="ERROR",
         )
         refenv = dict(env, PYTHONPATH=str(source))
+        compare_reexport_updates(p, ref, refenv, binary, env)
         root = p / "repo"
         base = repo_pair(root, refenv, ref)
         git(root, "switch", "-qc", "feature")

@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TypeScriptFacts {
+    #[serde(default)]
+    pub named_default_export: bool,
     pub containers: BTreeMap<String, String>,
     pub kinds: BTreeMap<String, Value>,
     pub bases: BTreeMap<String, Vec<String>>,

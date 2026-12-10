@@ -35,6 +35,10 @@
 
 ### Fixed
 
+- Incremental builds report how many affected flows they retraced after an edit.
+  Restoring a function behind a TypeScript re-export reconnects its callers
+  and reparses only the dependents identified by the previous graph. Existing
+  native indexes rebuild once on their next update to refresh the stored edges.
 - The MCP entry and every hook `install` writes now run the copy of
   code-review-graph that ran `install`. The MCP entry used `uvx` whenever it
   was on PATH, and hooks ran the first copy on PATH, so an older copy could

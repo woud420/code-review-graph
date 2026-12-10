@@ -91,7 +91,7 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
         other => other?,
     };
     let db = store::open(&db_path)?;
-    let no_change = !result.full && result.files_parsed == 0;
+    let no_change = !result.full && result.files_parsed == 0 && !result.retraced_dirty_flows;
     let mut report = if result.full {
         json!({"files_parsed":result.files_parsed,"stale_files_removed":result.files_deleted,"total_nodes":result.nodes,"total_edges":result.emitted_edges,"errors":[]})
     } else {
@@ -107,7 +107,10 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
     };
     if result.full {
         full_resolvers(&mut report, &db, &result.postprocess)?;
-    } else if !result.changed_files.is_empty() || result.freshness_advanced || !no_change {
+    } else if !result.changed_files.is_empty()
+        || result.freshness_advanced
+        || result.files_parsed != 0
+    {
         let mut available = json!({});
         let updated = result
             .changed_files

@@ -126,7 +126,12 @@ impl Adjacency {
     }
 }
 
-pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Result<usize> {
+pub(super) fn store(
+    tx: &Transaction<'_>,
+    nodes: &[Node],
+    edges: &[Edge],
+    candidates: Option<&HashSet<String>>,
+) -> Result<usize> {
     let repo: Option<String> = tx
         .query_row(
             "SELECT value FROM metadata WHERE key='repo_root'",
@@ -137,7 +142,9 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
     let adj = Adjacency::new(nodes, edges, repo.as_deref());
     let mut flows = Vec::new();
     for (start, node) in nodes.iter().enumerate() {
-        if !adj.is_entry_point(start, node, repo.as_deref()) {
+        if candidates.is_some_and(|names| !names.contains(&node.qn))
+            || !adj.is_entry_point(start, node, repo.as_deref())
+        {
             continue;
         }
         let (path, depth) = adj.trace(start);
@@ -152,8 +159,10 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
         let score = adj.score(&path, nodes, files, depth);
         flows.push((score, start, depth, files, path));
     }
-    flows.sort_by(|a, b| b.0.total_cmp(&a.0));
-    tx.execute_batch("DELETE FROM flow_memberships; DELETE FROM flows; DELETE FROM metadata WHERE key='csharp_flows_dirty';")?;
+    if candidates.is_none() {
+        flows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        tx.execute_batch("DELETE FROM flow_memberships; DELETE FROM flows; DELETE FROM metadata WHERE key='csharp_flows_dirty';")?;
+    }
     let mut insert=tx.prepare("INSERT INTO flows(name,entry_point_id,depth,node_count,file_count,criticality,path_json) VALUES(?,?,?,?,?,?,?)")?;
     let mut membership =
         tx.prepare("INSERT INTO flow_memberships(flow_id,node_id,position) VALUES(?,?,?)")?;

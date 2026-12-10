@@ -5,7 +5,12 @@ use serde_json::{Value, json};
 use std::{collections::HashMap, path::Path};
 
 /// A binding can change when another file edits a global using, namespace, or type.
-pub(super) fn rebind(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> Result<()> {
+pub(super) fn rebind(
+    tx: &Transaction<'_>,
+    staging: &Connection,
+    root: &Path,
+    full: bool,
+) -> Result<()> {
     let changed: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM affected WHERE file LIKE '%.cs')",
         [],
@@ -14,6 +19,19 @@ pub(super) fn rebind(tx: &Transaction<'_>, staging: &Connection, root: &Path) ->
     if !changed {
         return Ok(());
     }
+    let rebound = !full && rebind_existing(tx, staging, root)?;
+    // Staging has already resolved parsed C# calls that Python's graph pass first sees as raw.
+    tx.execute(
+        "INSERT OR IGNORE INTO metadata(key,value) SELECT 'csharp_flows_dirty','1'
+         WHERE ? OR EXISTS(SELECT 1 FROM imported WHERE kind='CALLS'
+           AND json_extract(extra,'$.scoped_via')='csharp_namespace'
+           AND target!=json_extract(extra,'$.csharp_raw_target'))",
+        [rebound],
+    )?;
+    Ok(())
+}
+
+fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> Result<bool> {
     let mut staged=staging.prepare("SELECT source_file,source,raw_target,line,target_file,target FROM call_sites WHERE source_file LIKE '%.cs'")?;
     let mut rows = staged.query([])?;
     let mut targets = HashMap::new();
@@ -34,6 +52,7 @@ pub(super) fn rebind(tx: &Transaction<'_>, staging: &Connection, root: &Path) ->
     let mut write = tx.prepare("UPDATE edges SET target_qualified=?,extra=? WHERE id=?")?;
     let mut mirror=tx.prepare("UPDATE edges SET source_qualified=?,extra=? WHERE kind='TESTED_BY' AND source_qualified=? AND target_qualified=? AND line=? AND json_extract(extra,'$.source_offset')=?")?;
     let mut rows = current.query([])?;
+    let mut rebound = false;
     while let Some(r) = rows.next()? {
         let (id, caller, previous, line): (i64, String, String, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
@@ -62,6 +81,7 @@ pub(super) fn rebind(tx: &Transaction<'_>, staging: &Connection, root: &Path) ->
         let json = extra.to_string();
         write.execute(params![target, json, id])?;
         mirror.execute(params![target, json, previous, caller, line, offset])?;
+        rebound = true;
     }
-    Ok(())
+    Ok(rebound)
 }
