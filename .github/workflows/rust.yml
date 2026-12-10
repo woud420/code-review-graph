@@ -7,6 +7,14 @@ on:
     branches-ignore: [main, testing, staging]
     paths: ['rust/**', 'code-review-graph-vscode/**', 'Dockerfile', '.dockerignore', 'Cargo.*', 'rust-toolchain.toml', 'Makefile', '.github/workflows/rust.yml']
   workflow_dispatch:
+    inputs:
+      macos_runner:
+        description: GitHub-hosted Apple Silicon image
+        type: choice
+        default: macos-15
+        options:
+          - macos-15
+          - macos-26
   workflow_call:
 
 permissions:
@@ -18,7 +26,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-15]
+        os:
+          - ubuntu-latest
+          - ${{ inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -121,7 +131,7 @@ jobs:
 
   optional-compatibility:
     name: Optional compatibility (${{ matrix.check }})
-    runs-on: ${{ matrix.check == 'local-embeddings' && 'macos-15' || 'ubuntu-latest' }}
+    runs-on: ${{ matrix.check == 'local-embeddings' && (inputs.macos_runner == 'macos-26' && 'macos-26' || 'macos-15') || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
