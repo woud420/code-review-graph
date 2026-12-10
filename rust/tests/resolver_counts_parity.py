@@ -7,8 +7,10 @@ import sys
 import tempfile
 
 from canonical_parity import read_graph
+from csharp_parity import corpus as csharp_corpus
 from differential import git, new_repo, verify_source
 from mcp_contract import WireClient
+from scoped_resolution_cases import compare_scoped
 
 
 def counts(client, arguments):
@@ -18,7 +20,7 @@ def counts(client, arguments):
     assert not response.get("isError"), response
     return {
         k: response["structuredContent"][k]
-        for k in ("spring_resolution", "temporal_resolution", "hcl_resolution")
+        for k in ("spring_resolution", "temporal_resolution", "hcl_resolution", "scoped_resolution")
         if k in response["structuredContent"]
     }
 
@@ -34,9 +36,11 @@ def main():
         base = Path(tmp).resolve()
         repo = base / "repo"
         fixtures = upstream / "tests/fixtures"
+        csharp = csharp_corpus(upstream)
         new_repo(
             repo,
             {
+                **csharp,
                 "SpringDI.java": (fixtures / "SpringDI.java").read_text(),
                 "TemporalWorkflow.java": (fixtures / "TemporalWorkflow.java").read_text(),
                 "isolated/sample.tf": (fixtures / "sample.tf").read_text(),
@@ -129,6 +133,7 @@ def main():
                 elif phase == "no-op":
                     assert spring is None and temporal is None and hcl is None
                 print(phase, expected)
+            compare_scoped(repo, base, clients, csharp, counts)
         finally:
             for client in clients:
                 client.close()

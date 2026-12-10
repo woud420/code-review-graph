@@ -10,28 +10,39 @@ pub(super) fn rebind(
     staging: &Connection,
     root: &Path,
     full: bool,
-) -> Result<()> {
+) -> Result<usize> {
     let changed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM affected WHERE file LIKE '%.cs')",
+        "SELECT EXISTS(SELECT 1 FROM affected WHERE file GLOB '*.cs' OR file GLOB '*.php' OR file GLOB '*.rs')
+           AND EXISTS(SELECT 1 FROM nodes WHERE language='csharp')",
         [],
         |r| r.get(0),
     )?;
     if !changed {
-        return Ok(());
+        return Ok(0);
     }
-    let rebound = !full && rebind_existing(tx, staging, root)?;
+    let changes = if full {
+        Changes::default()
+    } else {
+        rebind_existing(tx, staging, root)?
+    };
     // Staging has already resolved parsed C# calls that Python's graph pass first sees as raw.
     tx.execute(
         "INSERT OR IGNORE INTO metadata(key,value) SELECT 'csharp_flows_dirty','1'
          WHERE ? OR EXISTS(SELECT 1 FROM imported WHERE kind='CALLS'
            AND json_extract(extra,'$.scoped_via')='csharp_namespace'
            AND target!=json_extract(extra,'$.csharp_raw_target'))",
-        [rebound],
+        [changes.target_changed],
     )?;
-    Ok(())
+    Ok(changes.resolved)
 }
 
-fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> Result<bool> {
+#[derive(Default)]
+struct Changes {
+    resolved: usize,
+    target_changed: bool,
+}
+
+fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> Result<Changes> {
     let mut staged=staging.prepare("SELECT source_file,source,raw_target,line,target_file,target FROM call_sites WHERE source_file LIKE '%.cs'")?;
     let mut rows = staged.query([])?;
     let mut targets = HashMap::new();
@@ -52,7 +63,7 @@ fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> R
     let mut write = tx.prepare("UPDATE edges SET target_qualified=?,extra=? WHERE id=?")?;
     let mut mirror=tx.prepare("UPDATE edges SET source_qualified=?,extra=? WHERE kind='TESTED_BY' AND source_qualified=? AND target_qualified=? AND line=? AND json_extract(extra,'$.source_offset')=?")?;
     let mut rows = current.query([])?;
-    let mut rebound = false;
+    let mut changes = Changes::default();
     while let Some(r) = rows.next()? {
         let (id, caller, previous, line): (i64, String, String, i64) =
             (r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?);
@@ -65,9 +76,7 @@ fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> R
         };
         let binding = targets.get(&(caller.clone(), format!("{raw}@{offset}"), line));
         let target = binding.map_or_else(|| raw.to_owned(), Clone::clone);
-        if target == previous {
-            continue;
-        }
+        let previous_extra = extra.clone();
         if binding.is_some() {
             extra["scoped_resolved"] = json!(true);
             extra["scoped_via"] = json!("csharp_namespace");
@@ -78,10 +87,14 @@ fn rebind_existing(tx: &Transaction<'_>, staging: &Connection, root: &Path) -> R
             meta.remove("scoped_resolved");
             meta.remove("scoped_via");
         }
+        if target == previous && extra == previous_extra {
+            continue;
+        }
         let json = extra.to_string();
         write.execute(params![target, json, id])?;
         mirror.execute(params![target, json, previous, caller, line, offset])?;
-        rebound = true;
+        changes.target_changed |= target != previous;
+        changes.resolved += usize::from(binding.is_some());
     }
-    Ok(rebound)
+    Ok(changes)
 }

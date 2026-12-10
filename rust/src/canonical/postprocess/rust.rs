@@ -68,7 +68,7 @@ fn supported<'a>(
     })
 }
 
-pub(super) fn resolve(tx: &Transaction<'_>) -> Result<()> {
+pub(super) fn resolve(tx: &Transaction<'_>) -> Result<usize> {
     let mut methods = HashMap::<(String, String), Vec<Method>>::new();
     let mut sel=tx.prepare("SELECT parent_name,name,qualified_name,file_path FROM nodes WHERE language='rust' AND parent_name IS NOT NULL AND kind IN ('Function','Method','Test')")?;
     for row in sel.query_map([], |r| {
@@ -84,7 +84,7 @@ pub(super) fn resolve(tx: &Transaction<'_>) -> Result<()> {
         methods.entry(key).or_default().push(method);
     }
     if methods.is_empty() {
-        return Ok(());
+        return Ok(0);
     }
     let mut imports = HashMap::<String, Vec<String>>::new();
     let mut sel=tx.prepare("SELECT file_path,target_qualified FROM edges WHERE kind='IMPORTS_FROM' AND file_path GLOB '*.rs'")?;
@@ -106,6 +106,7 @@ pub(super) fn resolve(tx: &Transaction<'_>) -> Result<()> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut resolved = 0;
     for (id, caller, target, file, line) in pending {
         let Some((scope, name)) = target.split_once("::") else {
             continue;
@@ -130,9 +131,9 @@ pub(super) fn resolve(tx: &Transaction<'_>) -> Result<()> {
         };
         let imported = imports.get(&file).map(Vec::as_slice).unwrap_or_default();
         if let Some((new, via)) = supported(candidates, &file, owner, enclosing, imported) {
-            update.execute(params![new, via, id])?;
+            resolved += update.execute(params![new, via, id])?;
             mirror.execute(params![new, id, target, caller, file, line])?;
         }
     }
-    Ok(())
+    Ok(resolved)
 }

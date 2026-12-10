@@ -489,6 +489,7 @@ pub fn index_sources(
     let mut parsed = 0;
     let mut deleted = 0;
     let mut changed = false;
+    let mut scoped_calls_resolved = 0;
     if full || metadata(&tx, "rust_source_manifest")?.as_deref() != Some(&manifest) {
         (parsed, deleted, communities_affected, hcl_counts) = writer.apply(&tx, &files, full)?;
         if !full {
@@ -514,6 +515,9 @@ pub fn index_sources(
             }
         }
         changed = full || parsed != 0 || deleted != 0;
+        if changed {
+            scoped_calls_resolved = csharp::rebind(&tx, staging, &root, full)?;
+        }
         set_metadata(&tx, "rust_source_manifest", &manifest)?;
         set_metadata(&tx, "rust_index_version", INDEX_VERSION)?;
     }
@@ -581,14 +585,17 @@ pub fn index_sources(
         } else {
             level
         };
-    let emitted_edges = if changed {
+    let (emitted_edges, parsed_scoped_calls) = if changed {
         tx.query_row(
-            "SELECT coalesce(sum(occurrences),0) FROM imported",
+            "SELECT coalesce(sum(occurrences),0),
+                    count(*) FILTER (WHERE kind='CALLS' AND json_extract(extra,'$.scoped_resolved')=1
+                        AND path IN (SELECT file_path FROM nodes WHERE kind='File' AND language IN ('csharp','php')))
+             FROM imported",
             [],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get::<_, i64>(1)?)),
         )?
     } else {
-        0
+        (0, 0)
     };
     let requested = match sources {
         Sources::Build { enrich, .. } => enrich,
@@ -623,6 +630,8 @@ pub fn index_sources(
         postprocess::Report::default()
     };
     postprocess.hcl = hcl_counts;
+    postprocess.scoped_calls_resolved +=
+        usize::try_from(parsed_scoped_calls)? + scoped_calls_resolved;
     // The watcher refreshes derived rows outside the explicit build lifecycle.
     if matches!(sources, Sources::Watching(..)) {
         if let Some(state) = &previous_state {
@@ -962,7 +971,6 @@ impl Writer<'_> {
         {
             notebook::resolve_imports(tx, self.root, self.paths)?;
         }
-        csharp::rebind(tx, self.staging, self.root, full)?;
         Ok((
             if full { files.len() } else { affected.len() },
             deleted,

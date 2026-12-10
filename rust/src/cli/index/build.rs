@@ -29,7 +29,6 @@ fn full_resolvers(
             |r| r.get::<_, i64>(0),
         )
     };
-    let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
     let imports = |result: &str| {
         db.query_row("SELECT count(*) FROM edges WHERE kind='IMPORTS_FROM' AND json_extract(extra,'$.import_resolution')=?", [result],|r|r.get::<_,i64>(0))
     };
@@ -44,7 +43,7 @@ fn full_resolvers(
         json!({"events_indexed":0,"calls_emitted":0,"stale_calls_removed":0});
     report["temporal_resolution"] = json!(post.temporal);
     report["hcl_resolution"] = json!({"files_indexed":files("hcl")?,"references_resolved":post.hcl.references_resolved,"imports_resolved":post.hcl.imports_resolved});
-    report["scoped_resolution"] = json!({"files_indexed":files("rust")?+files("php")?+files("csharp")?,"calls_resolved":count("SELECT count(*) FROM edges WHERE kind='CALLS' AND json_type(extra,'$.scoped_resolved') IS NOT NULL")?});
+    report["scoped_resolution"] = json!({"files_indexed":files("rust")?+files("php")?+files("csharp")?,"calls_resolved":post.scoped_calls_resolved});
     Ok(())
 }
 

@@ -35,6 +35,9 @@
 
 ### Fixed
 
+- The native MCP build summary now counts scoped calls resolved during that
+  build. An incremental edit can resolve one call while the graph retains
+  other bindings from earlier builds.
 - Incremental builds report how many affected flows they retraced after an edit.
   Restoring a function behind a TypeScript re-export reconnects its callers
   and reparses only the dependents identified by the previous graph. Existing

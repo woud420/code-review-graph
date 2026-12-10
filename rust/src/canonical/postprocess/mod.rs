@@ -31,6 +31,8 @@ pub enum Level {
 
 #[derive(Debug, Default, Serialize)]
 pub struct Report {
+    #[serde(skip)]
+    pub scoped_calls_resolved: usize,
     pub spring: java::Counts,
     pub temporal: java::Counts,
     pub hcl: super::hcl::Counts,
@@ -331,7 +333,7 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
         report.event = Some(spring_events::resolve(tx)?);
     }
     report.temporal.files_indexed = java::files(tx)?;
-    rust::resolve(tx)?;
+    report.scoped_calls_resolved = rust::resolve(tx)?;
     let entities = if !stages.resolve {
         Vec::new()
     } else {
