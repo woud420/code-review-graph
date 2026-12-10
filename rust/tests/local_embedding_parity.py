@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
 import hashlib
+import math
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import os
 from pathlib import Path
@@ -14,6 +15,7 @@ import sys
 import tempfile
 import threading
 
+from local_embedding_diagnostics import explain
 from mcp_contract import WireClient
 from public_parity import pinned_reference
 
@@ -56,7 +58,10 @@ def rows(db):
 
 def compare_rows(left, right):
     assert left.keys() == right.keys() and len(left) == 4
-    error = max(abs(x-y) for key in left for x,y in zip(left[key], right[key]))
+    for side, vectors in (("Python", left), ("Rust", right)):
+        for (name, _, _), vector in vectors.items():
+            assert all(map(math.isfinite, vector)), f"non-finite {side} document vector: {name}"
+    error = max(abs(x-y) for key in left for x,y in zip(left[key], right[key], strict=True))
     assert error <= 2e-5, error
     return error
 
@@ -156,11 +161,11 @@ def scenario(cmd, repo, env, pristine, explicit):
         assert rows(db) == initial
         queries = ["authenticate_user", "verify credentials", "kontrolliere gültige Zugangsdaten",
                    ("invoice report " * 160).strip()]
-        scores = []
+        scores = {}
         for i, query in enumerate(queries):
             hit = tool("semantic_search_nodes_tool", query=query, limit=3)
             assert hit["search_mode"] in {"semantic", "hybrid"} and hit["results"], hit
-            scores.extend(row.pop("score") for row in hit["results"])
+            scores[f"search-{i}"] = [row.pop("score") for row in hit["results"]]
             facts[f"search-{i}"] = hit
         with sqlite3.connect(db) as conn:
             conn.execute("INSERT INTO embeddings SELECT 'orphan',vector,text_hash,provider FROM embeddings LIMIT 1")
@@ -219,16 +224,32 @@ def main():
             conn.backup(pristine)
             cache = cold_install(native, repo, env, folder, source)
             shared = dict(HF_HUB_CACHE=str(cache), HF_HUB_OFFLINE="1")
-            expected, py_rows, py_scores = scenario(python, repo, dict(pyenv, **shared), pristine, explicit)
+            trace = folder / "oracle-queries.jsonl"
+            observer = [sys.executable, "-B", str(Path(__file__).with_name("local_embedding_diagnostics.py").resolve()), str(trace)]
+            expected, py_rows, py_scores = scenario(observer, repo, dict(pyenv, **shared), pristine, explicit)
             actual, rs_rows, rs_scores = scenario(native, repo, dict(env, **shared), pristine, explicit)
+        assert py_scores.keys() == rs_scores.keys()
+        score_errors = []
         for key in expected:
-            assert expected[key] == actual[key], (key, expected[key], actual[key])
-        delta = max(compare_rows(a, b) for a, b in zip(py_rows, rs_rows))
-        assert len(py_scores) == len(rs_scores)
-        score_delta = max(abs(a-b) for a,b in zip(py_scores, rs_scores))
-        assert score_delta <= 2e-5, score_delta
+            if key in py_scores:
+                left, right = py_scores[key], rs_scores[key]
+                finite = all(map(math.isfinite, left + right))
+                errors = [abs(a-b) for a,b in zip(left, right)]
+                if (expected[key] != actual[key] or len(left) != len(right) or not finite
+                        or max(errors, default=0) > 2e-5):
+                    snapshot = cache / ("models--" + REPO.replace("/", "--")) / "snapshots" / REV
+                    try:
+                        explain(key, expected[key], actual[key], left, right, py_rows[0], rs_rows[0], trace, snapshot)
+                    except Exception as error:
+                        print(f"{key}: additional diagnostics unavailable: {error!r}", file=sys.stderr)
+                    raise AssertionError(f"{key}: public search result or score mismatch")
+                score_errors.extend(errors)
+            else:
+                assert expected[key] == actual[key], (key, expected[key], actual[key])
+        delta = max(compare_rows(a, b) for a, b in zip(py_rows, rs_rows, strict=True))
+        score_delta = max(score_errors)
         print(f"{len(expected)} public operations, 4 nodes × 384 components × 3 snapshots, "
-              f"{len(py_scores)} ranked scores; max |Δ| vectors {delta:.3g}, scores {score_delta:.3g}. "
+              f"{len(score_errors)} ranked scores; max |Δ| vectors {delta:.3g}, scores {score_delta:.3g}. "
               "Offline, integrity rejection, concurrent cold installation, and cache reuse passed.")
 
 
