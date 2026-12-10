@@ -39,7 +39,6 @@ pub struct Counts {
 pub(super) struct Modules {
     files: BTreeMap<PathBuf, BTreeSet<PathBuf>>,
     names: BTreeMap<PathBuf, BTreeMap<String, BTreeSet<PathBuf>>>,
-    imports: BTreeMap<PathBuf, Vec<PathBuf>>,
 }
 
 impl Modules {
@@ -63,70 +62,76 @@ impl Modules {
             for name in facts.hcl.types.keys() {
                 ns.entry(name.clone()).or_default().insert(file.clone());
             }
-            modules.imports.insert(
-                file.clone(),
-                facts
-                    .hcl
-                    .modules
-                    .iter()
-                    .filter_map(|(src, _)| module_source(&file, src))
-                    .collect(),
-            );
         }
         Ok(modules)
     }
 
-    pub(super) fn affected(&self, tx: &Transaction<'_>) -> Result<()> {
-        if self.files.is_empty() {
-            return Ok(());
+    pub(super) fn rebind(&self, tx: &Transaction<'_>, full: bool) -> Result<Counts> {
+        let mut counts = tx.query_row(
+            "SELECT count(*) FILTER (WHERE kind='REFERENCES'),
+                    count(*) FILTER (WHERE kind='IMPORTS_FROM') FROM imported WHERE hcl_rebound",
+            [],
+            |r| {
+                Ok(Counts {
+                    references_resolved: r.get(0)?,
+                    imports_resolved: r.get(1)?,
+                })
+            },
+        )?;
+        if full
+            || self.files.is_empty()
+            || !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM affected WHERE file GLOB '*.tf' OR file GLOB '*.hcl')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?
+        {
+            return Ok(counts);
         }
-        tx.execute_batch("CREATE TEMP TABLE hcl_reparsed(file TEXT PRIMARY KEY); INSERT INTO hcl_reparsed SELECT file FROM affected")?;
-        let mut changed =
-            tx.prepare("SELECT file FROM affected WHERE file GLOB '*.tf' OR file GLOB '*.hcl'")?;
-        let dirs = changed
-            .query_map([], |r| r.get::<_, String>(0))?
-            .filter_map(|row| {
-                row.map(|f| Path::new(&f).parent().map(Path::to_owned))
-                    .transpose()
-            })
-            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
-        if dirs.is_empty() {
-            return Ok(());
-        }
-        let mut save = tx.prepare_cached("INSERT OR IGNORE INTO affected(file) VALUES(?)")?;
-        for (dir, paths) in &self.files {
-            for path in paths {
-                if dirs.contains(dir)
-                    || self.imports.get(path).is_some_and(|targets| {
-                        targets.iter().any(|p| {
-                            dirs.contains(p) || p.parent().is_some_and(|d| dirs.contains(d))
-                        })
-                    })
-                {
-                    save.execute([path.to_string_lossy().as_ref()])?;
+        // An unchanged Terraform file can acquire a target without being reparsed.
+        // A previously bound reference or import keeps its target while it exists.
+        let mut pending = tx.prepare(
+            "SELECT e.id,e.kind,e.file_path,e.target_qualified,json_extract(e.extra,'$.claimed_endpoint')
+             FROM edges e JOIN nodes f ON f.qualified_name=e.file_path
+             WHERE f.kind='File' AND f.language='hcl' AND e.file_path NOT IN (SELECT file FROM affected)
+               AND ((e.kind='REFERENCES' AND NOT EXISTS (SELECT 1 FROM nodes n WHERE n.qualified_name=e.target_qualified))
+                 OR (e.kind='IMPORTS_FROM' AND (e.target_qualified GLOB './*' OR e.target_qualified GLOB '../*')))"
+        )?;
+        let rows = pending
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for (id, kind, file, target, claim) in rows {
+            if kind == "IMPORTS_FROM" {
+                let resolved = self.import(Path::new(&file), &target);
+                if resolved != target {
+                    tx.execute(
+                        "UPDATE edges SET target_qualified=? WHERE id=?",
+                        params![resolved, id],
+                    )?;
+                    counts.imports_resolved += 1;
                 }
+                continue;
+            }
+            let claimed = claim.as_deref().unwrap_or(&target);
+            let name = claimed.split_once("::").map_or(claimed, |(_, name)| name);
+            if let Some(found) = self.resolve(Path::new(&file), name) {
+                tx.execute("UPDATE edges SET target_qualified=?,extra=json_remove(extra,'$.claimed_endpoint') WHERE id=?",
+                    params![qualified(&found.to_string_lossy(), name), id])?;
+                counts.references_resolved += 1;
+            } else if target.contains("::") {
+                tx.execute("UPDATE edges SET target_qualified=?,extra=json_set(extra,'$.claimed_endpoint',target_qualified) WHERE id=?",
+                    params![name.rsplit('.').next().unwrap_or(name), id])?;
             }
         }
-        Ok(())
-    }
-
-    pub(super) fn counts(&self, tx: &Transaction<'_>, full: bool) -> Result<Counts> {
-        if self.files.is_empty() {
-            return Ok(Counts::default());
-        }
-        let counted = if full {
-            "SELECT count(*) FILTER(WHERE kind='REFERENCES'),count(*) FILTER(WHERE kind='IMPORTS_FROM') FROM imported WHERE hcl_rebound"
-        } else {
-            "SELECT count(*) FILTER(WHERE i.kind='REFERENCES'),count(*) FILTER(WHERE i.kind='IMPORTS_FROM') FROM imported i
-             WHERE i.hcl_rebound AND (EXISTS(SELECT 1 FROM hcl_reparsed r WHERE r.file=i.path)
-             OR NOT EXISTS(SELECT 1 FROM edges e WHERE e.kind=i.kind AND e.source_qualified=i.source AND e.target_qualified=i.target AND e.file_path=i.path AND e.line=i.line))"
-        };
-        Ok(tx.query_row(counted, [], |r| {
-            Ok(Counts {
-                references_resolved: r.get(0)?,
-                imports_resolved: r.get(1)?,
-            })
-        })?)
+        Ok(counts)
     }
 
     fn resolve<'a>(&'a self, file: &Path, name: &str) -> Option<&'a PathBuf> {

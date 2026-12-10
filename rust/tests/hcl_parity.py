@@ -1,5 +1,6 @@
 """Compare Terraform directory scoping and local module-source rebinding across updates."""
 import argparse
+import json
 from pathlib import Path
 import tempfile
 
@@ -38,8 +39,18 @@ def main():
             if step not in ("initial", "unchanged"):
                 git(root, "add", "-A")
                 git(root, "commit", "-qm", step)
-            graph = compare_builds(scratch, root, upstream, binary, step, update=step != "initial")
-            print(f"{step}: {graph['symbols'].total()} nodes, {graph['edges'].total()} edges, all nine groups matched")
+            fresh = compare_builds(scratch / "fresh", root, upstream, binary, step, update=False)
+            incremental = compare_builds(scratch / "incremental", root, upstream, binary, step,
+                                         update=step != "initial", incremental_reference=True)
+            if step in ("add", "ambiguous"):
+                def targets(graph, kind):
+                    return {target for k, _, target, path, _ in map(json.loads, graph["edges"])
+                            if k == kind and path == "root/outputs.tf"}
+                assert targets(incremental, "IMPORTS_FROM") == {"root/modules/net/network.tf"}
+                assert targets(fresh, "IMPORTS_FROM") == {"root/modules/net/main.tf"}
+                assert "root/vars.tf::var.region" in targets(incremental, "REFERENCES")
+                assert ("root/vars.tf::var.region" in targets(fresh, "REFERENCES")) == (step == "add")
+            print(f"{step}: incremental and fresh Python/Rust pairs matched all nine groups")
 
 
 if __name__ == "__main__":

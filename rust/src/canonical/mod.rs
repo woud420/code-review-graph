@@ -897,6 +897,13 @@ impl Writer<'_> {
         let deleted = old.len();
         let remove_vectors = deleted > 0 && embeddings::has_table(tx)?;
         for path in old.keys() {
+            if path.ends_with(".tf") || path.ends_with(".hcl") {
+                tx.execute(
+                    "DELETE FROM edges WHERE kind='REFERENCES' AND target_qualified IN
+                    (SELECT qualified_name FROM nodes WHERE file_path=?)",
+                    [path],
+                )?;
+            }
             if remove_vectors {
                 tx.execute("DELETE FROM embeddings WHERE qualified_name IN(SELECT qualified_name FROM nodes WHERE file_path=?)",[path])?;
             }
@@ -922,7 +929,6 @@ impl Writer<'_> {
                   ON e.target_qualified >= c.file || '::' AND e.target_qualified < c.file || ':;'
                 WHERE lower(c.file) GLOB '*.java' AND e.kind='CALLS' AND
                   (json_extract(e.extra,'$.aop_resolved')=1 OR json_extract(e.extra,'$.spring_event_resolved')=1)")?;
-            self.hcl.affected(tx)?;
             tx.execute_batch(
                 "INSERT OR IGNORE INTO affected SELECT DISTINCT e.file_path FROM edges e
                 JOIN nodes n ON n.qualified_name=e.file_path AND n.language='ruby'
@@ -970,8 +976,8 @@ impl Writer<'_> {
             let source = Source::from_snapshot(Path::new(relative), &data, &facts)?;
             self.materialize_file(tx, relative, &facts, &source, &digests[relative], &returns)?;
         }
-        let hcl_counts = self.hcl.counts(tx, full)?;
         replace_edges(tx)?;
+        let hcl_counts = self.hcl.rebind(tx, full)?;
         if !full {
             postprocess::flow_changes::remap(tx)?;
         }

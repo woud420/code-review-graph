@@ -23,8 +23,10 @@ def build_report(client, arguments):
 
 def counts(client, arguments):
     result = build_report(client, arguments)
-    return {k: result[k] for k in ("spring_resolution", "temporal_resolution", "hcl_resolution", "scoped_resolution")
-            if k in result}
+    keys = ("spring_resolution", "temporal_resolution", "hcl_resolution", "scoped_resolution",
+            "files_parsed", "files_updated", "changed_files", "dependent_files", "total_nodes", "total_edges")
+    return {k: sorted(result[k]) if k in ("changed_files", "dependent_files") else result[k]
+            for k in keys if k in result}
 
 
 def main():
@@ -75,10 +77,16 @@ def main():
                     },
                 )
                 client.send({"method": "notifications/initialized"})
-            for phase in ("raw", "full", "new-files", "spring-and-hcl", "temporal", "no-op"):
+            for phase in ("raw", "full", "new-files", "remove-declaration", "restore-declaration",
+                          "module-edit", "spring-and-hcl", "temporal", "no-op"):
                 if phase == "new-files":
                     (repo / "Unrelated.java").write_text("class Unrelated {}\n")
                     (repo / "infra/unrelated.tf").write_text('variable "unused" {}\n')
+                elif phase in ("remove-declaration", "restore-declaration"):
+                    name = "renamed" if phase == "remove-declaration" else "region"
+                    (repo / "infra/vars.tf").write_text(f'variable "{name}" {{}}\n')
+                elif phase == "module-edit":
+                    (repo / "infra/net/main.tf").write_text('variable "cidr" {}\n')
                 elif phase == "spring-and-hcl":
                     for name in ("SpringDI.java", "infra/app.tf"):
                         p = repo / name
@@ -88,7 +96,7 @@ def main():
                     p.write_text(
                         p.read_text().replace("shippingActivity.shipOrder(orderId)", '"removed"')
                     )
-                if phase in ("new-files", "spring-and-hcl", "temporal"):
+                if phase not in ("raw", "full", "no-op"):
                     git(repo, "add", "-A")
                     git(repo, "commit", "-qm", phase)
                 request = {"full_rebuild": True} if phase in ("raw", "full") else {}
@@ -113,6 +121,9 @@ def main():
                     assert spring["calls_resolved"] > 0 and temporal["calls_resolved"] > 0
                     assert hcl["references_resolved"] > 0 and hcl["imports_resolved"] > 0
                 elif phase == "new-files":
+                    assert expected["changed_files"] == ["Unrelated.java", "infra/unrelated.tf"]
+                    assert expected["dependent_files"] == [] and expected["files_updated"] == 2
+                    assert expected["total_edges"] == 2
                     assert (
                         spring["calls_resolved"]
                         == temporal["calls_resolved"]
@@ -120,6 +131,14 @@ def main():
                         == hcl["imports_resolved"]
                         == 0
                     )
+                elif phase in ("remove-declaration", "restore-declaration"):
+                    assert expected["changed_files"] == ["infra/vars.tf"] and expected["dependent_files"] == []
+                    assert expected["files_updated"] == expected["total_edges"] == 1
+                    assert hcl["references_resolved"] == (phase == "restore-declaration")
+                elif phase == "module-edit":
+                    assert expected["changed_files"] == ["infra/net/main.tf"]
+                    assert expected["dependent_files"] == ["infra/app.tf"] and expected["files_updated"] == 2
+                    assert hcl["imports_resolved"] == hcl["references_resolved"] == 1
                 elif phase == "spring-and-hcl":
                     assert (
                         spring["calls_resolved"] > 0

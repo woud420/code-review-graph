@@ -44,6 +44,9 @@
 - Adding or removing a C# project file refreshes calls that depend on the
   project's global imports. The update reports the changed project file and
   can repair those bindings without reparsing any source files.
+- Terraform updates reparse a changed module's importers and repair references
+  when declarations change. Adding an unrelated file no longer reparses every
+  Terraform file in its directory.
 - Incremental builds report how many affected flows they retraced after an edit.
   Restoring a function behind a TypeScript re-export reconnects its callers
   and reparses only the dependents identified by the previous graph. Existing
