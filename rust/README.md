@@ -11,7 +11,21 @@ target/release/code-review-graph query callers_of my_function --repo /absolute/p
 target/release/code-review-graph serve --repo /absolute/path/to/project
 ```
 
-The native CI workflow packages the CLI, `crg-daemon` and the Action's `crg-render-pr-comment` on Linux and macOS. Run `cargo package --locked -p code-review-graph-rs` to create the Cargo source archive. The Docker image contains the CLI, daemon, Git and CA certificates. Its smoke test indexes a Rust repository and reads the result with Python absent from the image.
+### Use a prebuilt binary
+
+Open a successful [Rust workflow run on the fork](https://github.com/woud420/code-review-graph/actions/workflows/rust.yml?query=branch%3Arust-port-proof). Under **Artifacts**, download `code-review-graph-macOS-ARM64` for Apple Silicon or `code-review-graph-Linux-X64` for x86-64 Linux. Unzip the download, then extract its `.tar.gz` in a directory you intend to keep. It contains the CLI, `crg-daemon` and the Action's `crg-render-pr-comment`.
+
+From that directory, run the following against your project. The preview shows which launcher Codex will use. Run the same install command without `--dry-run` to apply it, then restart the graph server in your client.
+
+```sh
+./code-review-graph build --repo /absolute/path/to/project
+./code-review-graph status --json --repo /absolute/path/to/project
+./code-review-graph install --platform codex --no-hooks --no-skills --no-instructions --dry-run --repo /absolute/path/to/project
+```
+
+The installer records the absolute path of the executable you run. If you move it, repeat the install command from its new directory. GitHub expires Actions artifacts. The Cargo installation in the [project README](../README.md#quick-start) builds the same branch from source.
+
+Run `cargo package --locked -p code-review-graph-rs` to create the Cargo source archive. The Docker image contains the CLI, daemon, Git and CA certificates. Its smoke test indexes a Rust repository and reads the result with Python absent from the image.
 
 The public binary reads the upstream v15 SQLite format. The upgrade tests open indexes created by releases 2.3.7, 2.3.8 and 2.3.9. They compare preserved node IDs, query results, read-only protection, and upgrades triggered by the first status, update, postprocess or forget command. To try a fresh native index alongside an existing one, set `CRG_DATA_DIR` to a separate directory for every command in the session. The public writer uses a second file in that directory to cache parsed facts. Writes use the upstream `write.lock`, and a failed update rolls back its changes to the public graph.
 

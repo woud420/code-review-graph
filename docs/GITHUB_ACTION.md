@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: tirth8205/code-review-graph@v2.4.0
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -57,13 +57,17 @@ jobs:
 The default `GITHUB_TOKEN` is enough. No PAT, API key or third-party service
 is needed.
 
-The action's own steps use `actions/setup-python@v7` and `actions/cache@v6`,
-which run on Node 24. Self-hosted runners must be version `2.327.1` or newer.
+The example runs on GitHub-hosted Ubuntu. On a self-hosted Linux runner,
+provide Bash, Git, Cargo through rustup, a C/C++ toolchain, binutils, curl
+and tar. The first build fetches the Rust toolchain pinned in
+`rust-toolchain.toml`, Cargo dependencies and the checksum-verified grammar
+archive. Posting comments also uses the GitHub CLI (`gh`). The cache step
+uses a Node 24 action and requires Actions Runner 2.327.1 or newer.
 
 To turn the review into a merge gate:
 
 ```yaml
-      - uses: tirth8205/code-review-graph@v2.4.0
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on-risk: high
@@ -130,7 +134,7 @@ The `details` input adds more of what the graph knows, under one folded
 `Graph context` heading after the report:
 
 ```yaml
-      - uses: tirth8205/code-review-graph@v2.4.0
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           details: all          # or e.g. "risk,hubs,graph"
@@ -210,8 +214,11 @@ database) with `actions/cache`:
   interpolation into shell commands. The markdown renderer escapes table and
   markup characters and strips control characters from symbol names and file
   paths, on top of the server-side `_sanitize_name()` step.
-- **Pinning**: when consuming the action from another repository, pin
-  `uses:` to a release tag or commit SHA rather than `@main`. Pinning selects the Action steps, native CLI, renderer and dependency lockfile together. Cargo runs in the Action checkout and installs the executables under the runner’s temporary directory.
+- **Version pinning.** The examples use the full commit SHA of a native
+  revision on `woud420/code-review-graph`’s `rust-port-proof` branch.
+  To update, select a reviewed commit from that branch and replace the SHA in
+  your workflow. This pins the Action, CLI, renderer and Cargo lockfile
+  together. [Native branch history](https://github.com/woud420/code-review-graph/commits/rust-port-proof/)
 - **Fork PRs**: `pull_request` runs from forks get a read-only
   `GITHUB_TOKEN`, so they cannot post the comment directly. Use an
   unprivileged `pull_request` workflow with `comment: false`, upload the
@@ -219,9 +226,8 @@ database) with `actions/cache`:
   `workflow_run` workflow. See
   [`.github/workflows/pr-review.yml`](../.github/workflows/pr-review.yml) and
   [`.github/workflows/pr-review-comment.yml`](../.github/workflows/pr-review-comment.yml).
-  GitHub loads the `workflow_run` workflow from the default branch (`staging`
-  in this repository), so the trusted commenting half becomes active only
-  after that workflow is merged there.
+  GitHub loads the trusted `workflow_run` workflow from the consuming
+  repository's default branch. Add that workflow there to enable commenting.
   The privileged workflow must verify the source event and analysed commit,
   extract only under `runner.temp`, cap and validate the artifact, and add its
   own sticky marker before posting. Avoid `pull_request_target` with a checkout

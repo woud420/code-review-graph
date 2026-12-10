@@ -293,12 +293,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: tirth8205/code-review-graph@v2.4.0
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-See [docs/GITHUB_ACTION.md](docs/GITHUB_ACTION.md) for inputs, risk levels and caching, or the workflow this repository runs on itself in [`.github/workflows/pr-review.yml`](.github/workflows/pr-review.yml).
+This example pins a commit from the fork’s `rust-port-proof` branch. The Action uses Cargo to build the native CLI and renderer from that commit. [Runner requirements, inputs and caching](docs/GITHUB_ACTION.md) · [Repository workflow](.github/workflows/pr-review.yml)
 
 </details>
 
