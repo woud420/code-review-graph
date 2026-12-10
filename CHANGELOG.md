@@ -4,6 +4,10 @@
 
 ### Added
 
+- `commit-context` shows locally imported Git AI and Entire context for one
+  commit, including recorded prompts and observed tool calls. It groups exact
+  session matches and offers a versioned `--json` response.
+
 - The fork builds macOS ARM64 and Linux x86-64 archives with the optional
   native local-embedding provider. Each archive includes the CLI, daemon,
   renderer and full grammar pack.

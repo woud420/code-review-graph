@@ -45,6 +45,18 @@ pub struct Write {
 
 #[derive(Subcommand)]
 pub enum Command {
+    /// Show locally imported prompts and tool calls for a commit.
+    CommitContext {
+        #[arg(default_value = "HEAD")]
+        commit: String,
+        #[arg(long)]
+        repo: Option<PathBuf>,
+        /// Path to a Git AI build with support for local context imports.
+        #[arg(long)]
+        git_ai: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Register the native graph server, hooks and skills.
     #[command(visible_alias = "init")]
     Install(super::install::Options),
