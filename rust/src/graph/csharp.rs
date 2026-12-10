@@ -55,11 +55,16 @@ impl Resolver {
         } else {
             return None;
         }
+        let own_member =
+            metadata["csharp_call_kind"] == "unqualified" || metadata["receiver"] == "this";
         for names in candidates {
             let hits: BTreeSet<_> = names
                 .into_iter()
-                .filter_map(|name| self.csharp.methods.get(&(project.clone(), name)))
+                .filter_map(|name| self.csharp.methods.get(&name))
                 .flatten()
+                .filter(|(target_file, _)| {
+                    !own_member || self.csharp.projects.get(target_file) == Some(project)
+                })
                 .cloned()
                 .collect();
             if !hits.is_empty() {

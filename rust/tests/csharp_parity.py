@@ -1,6 +1,7 @@
 """Exercise pinned C# names, inheritance, namespace bindings, and project-scoped global imports."""
 
 import ast
+import json
 from hashlib import sha256
 import sqlite3
 import sys
@@ -75,6 +76,67 @@ def check_proof(callers, command):
     name = "SampleApp.UserService." + ("GetUser" if command == "build" else "ReadUser")
     assert callers("Sample.cs::SampleApp.IRepository.FindById") == {name}
     assert callers("nested/Both.cs::Alpha.Same.N") == {"Alpha.Same.M"}
+
+
+def check_project_updates(repo, base, clients, report):
+    directory = repo / "projects"
+    (directory / "Imports.cs").write_text("global using Other;")
+    (directory / "Local.cs").write_text(
+        "global using LocalService = Other.Service; class Local { void Invoke() { LocalService.Run(); } }"
+    )
+    project = directory / "Second.csproj"
+
+    def commit(message):
+        git(repo, "add", "-A")
+        git(repo, "commit", "-qm", message)
+
+    callers = {
+        str(directory / "RootCaller.cs::D.Go"): "inherited",
+        str(directory / "Local.cs::Local.Invoke"): "local",
+        str(directory / "Tests/Caller.cs::C.Go"): "nested",
+    }
+    target = str(directory / "Other.cs::Other.Service.Run")
+
+    def check(phase, inherits, request, change=None, resolved=None, dirty=False):
+        snapshots = []
+        for index, client in enumerate(clients):
+            result = report(client, request)
+            if change:
+                assert result["changed_files"] == [change] and result["dependent_files"] == [], result
+                assert (result["files_updated"], result["total_nodes"], result["total_edges"]) == (0, 0, 0), result
+                assert result["scoped_resolution"]["calls_resolved"] == resolved, result
+            with sqlite3.connect(base / str(index) / "graph.db") as db:
+                rows = db.execute(
+                    "SELECT source_qualified,target_qualified,target_resolution,confidence_tier,confidence,extra "
+                    "FROM edges WHERE kind='CALLS' AND source_qualified IN (?,?,?) ORDER BY source_qualified",
+                    tuple(callers),
+                ).fetchall()
+                assert len(rows) == 3, rows
+                for caller, endpoint, resolution, tier, confidence, _ in rows:
+                    binds = callers[caller] == "local" or callers[caller] == "inherited" and inherits
+                    expected = ((target, "direct", "INFERRED", 0.8) if binds
+                                else ("Service::Run", "unresolved", "UNRESOLVED", 0.2))
+                    assert (endpoint, resolution, tier, confidence) == expected, (phase, caller, rows)
+                assert bool(db.execute("SELECT 1 FROM metadata WHERE key='csharp_flows_dirty'").fetchone()) == dirty
+            snapshots.append([(r[:-1], json.loads(r[-1])) for r in rows])
+        assert snapshots[0] == snapshots[1], phase
+        print(f"{phase}: all three C# caller bindings and stored resolution evidence matched", flush=True)
+
+    commit("restore shared global using and add file-local control")
+    check("one owning project", True, {"full_rebuild": True})
+    project.write_text("<Project />")
+    commit("add a second project")
+    name = project.relative_to(repo).as_posix()
+    check("ambiguous ownership", False, {"postprocess": "none"}, name, 0, dirty=True)
+    check("deferred flow refresh", False, {})
+    check("full build with ambiguous ownership", False, {"full_rebuild": True})
+    project.unlink()
+    commit("restore unique ownership")
+    check("restored ownership", True, {}, name, 1)
+    root_project = directory / "Root.csproj"
+    root_project.write_text("<Project> </Project>")
+    commit("edit project contents")
+    check("unchanged ownership", True, {"postprocess": "none"}, "projects/Root.csproj", 0)
 
 
 if __name__ == "__main__":

@@ -10,11 +10,12 @@ pub(super) fn rebind(
     staging: &Connection,
     root: &Path,
     full: bool,
+    project_edit: bool,
 ) -> Result<usize> {
     let changed: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM affected WHERE file GLOB '*.cs' OR file GLOB '*.php' OR file GLOB '*.rs')
+        "SELECT (? OR EXISTS(SELECT 1 FROM affected WHERE file GLOB '*.cs' OR file GLOB '*.php' OR file GLOB '*.rs'))
            AND EXISTS(SELECT 1 FROM nodes WHERE language='csharp')",
-        [],
+        [project_edit],
         |r| r.get(0),
     )?;
     if !changed {

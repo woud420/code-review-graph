@@ -127,14 +127,21 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
             ("scoped_resolution", &["php", "rs", "cs", "csproj"]),
             ("jedi_enrichment", &["py"]),
         ] {
-            let relevant = !no_change
+            let project_edit = name == "scoped_resolution"
                 && updated.iter().any(|p| {
                     Path::new(p)
                         .extension()
-                        .and_then(|s| s.to_str())
-                        .is_some_and(|ext| extensions.contains(&ext))
-                        && (name != "jedi_enrichment" || root.join(p).is_file())
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
                 });
+            let relevant = project_edit
+                || !no_change
+                    && updated.iter().any(|p| {
+                        Path::new(p)
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .is_some_and(|ext| extensions.contains(&ext))
+                            && (name != "jedi_enrichment" || root.join(p).is_file())
+                    });
             if relevant && available.as_object().is_some_and(|o| o.is_empty()) {
                 full_resolvers(&mut available, &db, &result.postprocess)?;
             }

@@ -122,6 +122,7 @@ impl Graph {
             rebuild,
             source_files(root)?.into_iter().filter(|file| include(file)),
         )
+        .map(|(report, _)| report)
     }
 
     pub(crate) fn sync_paths(
@@ -129,7 +130,7 @@ impl Graph {
         root: &Path,
         rebuild: bool,
         files: impl Iterator<Item = String>,
-    ) -> Result<BuildReport> {
+    ) -> Result<(BuildReport, csharp_index::Projects)> {
         let root = fs::canonicalize(root).with_context(|| format!("opening {}", root.display()))?;
         ensure!(root.is_dir(), "repository path must be a directory");
         let root_name = root.to_str().context("repository path is not UTF-8")?;
@@ -165,11 +166,17 @@ impl Graph {
         let mut files_unchanged = 0;
         let mut dbt = crate::parser::sql::dbt::Projects::default();
         let custom = crate::parser::custom::Registry::load(&root);
+        let mut projects = csharp_index::Projects::default();
         for file in files {
+            let path = Path::new(&file);
+            if file.ends_with(".cs")
+                && let Some(dir) = path.parent()
+            {
+                projects.observe_directory(&root, dir);
+            }
             let bytes = fs::read(root.join(&file)).with_context(|| format!("reading {file}"))?;
             let hash = blake3::hash(&bytes).to_hex().to_string();
             let previous_hash = old.remove(&file);
-            let path = Path::new(&file);
             let sql = path
                 .extension()
                 .and_then(|e| e.to_str())
@@ -203,8 +210,9 @@ impl Graph {
         for path in old.keys() {
             tx.execute("DELETE FROM files WHERE path=?", [path])?;
         }
-        if rebuild || files_parsed > 0 || files_deleted > 0 {
-            resolve_graph(&tx)?;
+        let project_changes = projects.update_snapshot(&tx)?;
+        if rebuild || files_parsed > 0 || files_deleted > 0 || project_changes.is_some() {
+            resolve_graph(&tx, &projects)?;
             tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         }
         let Stats {
@@ -213,14 +221,17 @@ impl Graph {
             edges,
         } = stats(&tx)?;
         tx.commit()?;
-        Ok(BuildReport {
-            files_parsed,
-            files_deleted,
-            files_unchanged,
-            files,
-            symbols,
-            edges,
-        })
+        Ok((
+            BuildReport {
+                files_parsed,
+                files_deleted,
+                files_unchanged,
+                files,
+                symbols,
+                edges,
+            },
+            projects,
+        ))
     }
 
     pub fn symbols(&self, query: &str) -> Result<Vec<Hit>> {
@@ -926,7 +937,7 @@ pub(crate) fn annotation_name(annotation: &str, index: Option<usize>) -> Option<
     Some(value)
 }
 
-fn resolve_graph(tx: &Transaction<'_>) -> Result<()> {
+fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Result<()> {
     let mut modules = BTreeMap::new();
     let mut query = tx.prepare("SELECT path,facts FROM files")?;
     let mut rows = query.query([])?;
@@ -941,7 +952,7 @@ fn resolve_graph(tx: &Transaction<'_>) -> Result<()> {
         r.get(0)
     })?;
     let ts_paths = crate::tsconfig::TsPaths::load(Path::new(&root), modules.keys());
-    let csharp = csharp_index::Bindings::collect(Path::new(&root), &modules);
+    let csharp = csharp_index::Bindings::collect(projects, &modules);
     let php = php::Methods::collect(Path::new(&root), &modules);
     let mut resolver = Resolver {
         php,

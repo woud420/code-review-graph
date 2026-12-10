@@ -41,6 +41,9 @@
 - The index preserves calls at different source offsets on the same line,
   including their test edges. Existing native indexes rebuild once on update
   to recover call sites that older builds combined.
+- Adding or removing a C# project file refreshes calls that depend on the
+  project's global imports. The update reports the changed project file and
+  can repair those bindings without reparsing any source files.
 - Incremental builds report how many affected flows they retraced after an edit.
   Restoring a function behind a TypeScript re-export reconnects its callers
   and reparses only the dependents identified by the previous graph. Existing

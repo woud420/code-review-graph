@@ -7,7 +7,7 @@ import sys
 import tempfile
 
 from canonical_parity import read_graph
-from csharp_parity import corpus as csharp_corpus
+from csharp_parity import check_project_updates, corpus as csharp_corpus
 from differential import git, new_repo, verify_source
 from mcp_contract import WireClient
 from scoped_resolution_cases import compare_scoped
@@ -136,6 +136,7 @@ def main():
                     assert spring is None and temporal is None and hcl is None
                 print(phase, expected)
             compare_scoped(repo, base, clients, csharp, build_report)
+            check_project_updates(repo, base, clients, build_report)
         finally:
             for client in clients:
                 client.close()

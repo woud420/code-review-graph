@@ -336,7 +336,9 @@ impl Inventory {
                     let is_source = (supported(p) || custom.supports(p))
                         && (!logical.as_os_str().is_empty()
                             || tracked.as_ref().is_none_or(|files| files.contains(&path)));
-                    let control = p.extension().is_some_and(|ext| ext == "csproj")
+                    let control = p
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("csproj"))
                         || p.file_name()
                             .is_some_and(|s| s == ".code-review-graphignore" || s == ".gitignore");
                     if is_source {

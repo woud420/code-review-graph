@@ -420,7 +420,7 @@ pub fn index_sources(
                 .as_ref()
                 .is_none_or(|s| s.contains(path) || inventory.followed_files.contains(path))
     };
-    graph.sync_paths(
+    let (_, projects) = graph.sync_paths(
         &root,
         full,
         inventory.files.iter().filter(|p| included(p)).cloned(),
@@ -482,6 +482,15 @@ pub fn index_sources(
         }
     }
     let manifest = manifest.finalize().to_hex().to_string();
+    let project_changes = projects.update_snapshot(&tx)?;
+    let project_edit = project_changes.is_some()
+        || explicit.as_ref().is_some_and(|paths| {
+            paths.iter().any(|p| {
+                Path::new(p)
+                    .extension()
+                    .is_some_and(|e| e.eq_ignore_ascii_case("csproj"))
+            })
+        });
     let mut changed_files = Vec::new();
     let mut dependent_files = Vec::new();
     let mut communities_affected = false;
@@ -515,11 +524,16 @@ pub fn index_sources(
             }
         }
         changed = full || parsed != 0 || deleted != 0;
-        if changed {
-            scoped_calls_resolved = csharp::rebind(&tx, staging, &root, full)?;
-        }
         set_metadata(&tx, "rust_source_manifest", &manifest)?;
         set_metadata(&tx, "rust_index_version", INDEX_VERSION)?;
+    } else if project_edit {
+        begin_edges(&tx)?;
+    }
+    if changed || project_edit {
+        scoped_calls_resolved = csharp::rebind(&tx, staging, &root, full, project_edit)?;
+    }
+    if !full {
+        changed_files.extend(project_changes.into_iter().flatten());
     }
     if changed {
         tx.execute("INSERT OR REPLACE INTO metadata VALUES('last_updated',strftime('%Y-%m-%dT%H:%M:%S','now','localtime'))",[])?;
@@ -624,7 +638,8 @@ pub fn index_sources(
             AND file_path IN (SELECT file FROM affected WHERE file GLOB '*.py')",
         )?;
     }
-    let mut postprocess = if changed || effective_level != postprocess::Level::None {
+    let mut postprocess = if changed || project_edit || effective_level != postprocess::Level::None
+    {
         postprocess::process(&tx, effective_level, full)?
     } else {
         postprocess::Report::default()
