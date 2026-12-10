@@ -1,6 +1,6 @@
 # User Guide
 
-The Rust port tracks the public behavior of code-review-graph 2.4.0. Build options and supported model formats are described in the [native guide](../rust/README.md).
+The Rust port tracks the public behavior of code-review-graph 2.4.0. See [native installation](operations/native-installation.md) for build options and [optional features](operations/native-optional-features.md) for supported model formats.
 
 ## Installation
 

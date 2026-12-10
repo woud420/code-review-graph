@@ -1,6 +1,6 @@
 <h1 align="center">code-review-graph</h1>
 
-This branch builds and installs code-review-graph with Rust. Run `make build` for the native executables and `make check` for the Rust tests. `make cutover` compares them with a separate checkout of the upstream Python release. [Installation, compatibility checks, and optional features](rust/README.md).
+This branch builds and installs code-review-graph with Rust. Run `make build` for the native executables and `make check` for the Rust tests. `make cutover` compares them with a separate checkout of the upstream Python release. [Native documentation](docs/README.md).
 
 <p align="center">
   <a href="https://trendshift.io/repositories/23329?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-23329"
@@ -29,7 +29,7 @@ This branch builds and installs code-review-graph with Rust. Run `make build` fo
   <a href="https://github.com/tirth8205/code-review-graph/stargazers"><img src="https://img.shields.io/github/stars/tirth8205/code-review-graph?style=flat-square" alt="Stars"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence"></a>
   <a href="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml"><img src="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml/badge.svg?branch=staging" alt="CI"></a>
-  <a href="rust/README.md">Native Rust installation and verification</a>
+  <a href="docs/operations/README.md">Native Rust installation and verification</a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-compatible-green.svg?style=flat-square" alt="MCP"></a>
   <a href="https://code-review-graph.com"><img src="https://img.shields.io/badge/website-code--review--graph.com-blue?style=flat-square" alt="Website"></a>
   <a href="https://discord.gg/3p58KXqGFN"><img src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
@@ -45,7 +45,7 @@ This branch builds and installs code-review-graph with Rust. Run `make build` fo
   <a href="docs/GITHUB_ACTION.md">GitHub Action</a> ·
   <a href="docs/REPRODUCING.md">Reproducing the benchmarks</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="docs/INDEX.md">All docs</a>
+  <a href="docs/README.md">All docs</a>
 </p>
 
 <br>
@@ -68,7 +68,7 @@ AI coding tools often re-read large parts of a codebase to review a change. `cod
 
 ## Quick Start
 
-Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS archives include the 173 custom grammars from the pinned language pack. For local model inference, download the archive whose name ends in `-local-embeddings` from the fork’s Rust workflow. [Build cache and offline installation](rust/README.md).
+Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS archives include the 173 custom grammars from the pinned language pack. For local model inference, download the archive whose name ends in `-local-embeddings` from the fork’s Rust workflow. [Build cache and offline installation](docs/operations/native-installation.md#build-the-grammar-pack).
 
 ```bash
 cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
@@ -663,7 +663,7 @@ Optional dependency groups:
 cargo build --release --locked --features local-embeddings,google-embeddings,tokenizer,svg
 ```
 
-Local inference supports BERT safetensors models with mean pooling and optional normalization. The default MiniLM model downloads on first use. Custom Python model code, quantized models and other encoder architectures require a different backend. See the [native model and verification guide](rust/README.md).
+Local inference supports BERT safetensors models with mean pooling and optional normalization. The default MiniLM model downloads on first use. Custom Python model code, quantized models and other encoder architectures require a different backend. See the [native embeddings guide](docs/operations/native-optional-features.md#local-cpu-embeddings).
 
 ### Environment Variables
 

@@ -33,7 +33,7 @@ The extension requires the native `code-review-graph` CLI to parse your codebase
 cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
 ```
 
-On Linux and macOS, the Cargo installer builds the full 173-grammar backend. For offline installation or an existing backend, see the [native build instructions](../rust/README.md) and set `codeReviewGraph.cliPath` to that executable.
+On Linux and macOS, the Cargo installer builds the full 173-grammar backend. For offline installation or an existing backend, see the [native build instructions](../docs/operations/native-installation.md) and set `codeReviewGraph.cliPath` to that executable.
 
 Cargo builds the CLI with the Rust toolchain specified in the repository.
 

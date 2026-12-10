@@ -11,7 +11,7 @@ make check
 make build
 ```
 
-`make install` fetches locked Cargo dependencies. `make dev` runs the public CLI. Native release builds on macOS and Linux compile the full grammar pack. For an offline build, supply its verified source archive or a populated grammar cache. The [native README](rust/README.md) documents these inputs and the optional features.
+`make install` fetches locked Cargo dependencies. `make dev` runs the public CLI. Native release builds on macOS and Linux compile the full grammar pack. For an offline build, supply its verified source archive or a populated grammar cache. See the [native build inputs](docs/operations/native-installation.md#build-the-grammar-pack) and [optional features](docs/operations/native-optional-features.md).
 
 ## Running tests
 
@@ -32,7 +32,7 @@ uv sync --project ../crg-reference --python 3.12 --frozen --group dev
 make cutover
 ```
 
-`make graph-parity` compares independently built databases. `make public-parity` checks the actual commands and MCP wire protocol. `make action-render-parity` compares Markdown bytes, exit codes, and the composite Action’s analysis and rendering steps. The [verification guide](rust/README.md#verification) lists focused gates and optional backends.
+`make graph-parity` compares independently built databases. `make public-parity` checks the actual commands and MCP wire protocol. `make action-render-parity` compares Markdown bytes, exit codes, and the composite Action’s analysis and rendering steps. The [verification guide](docs/operations/native-verification.md) lists focused gates and optional backends.
 
 ## Making changes
 

@@ -1,6 +1,6 @@
 # Troubleshooting
 
-For the native port, run `code-review-graph doctor` and use the [Rust installation guide](../rust/README.md) for the executable and optional features. Python environment advice below applies to clients that still launch an older installation. Rerun the native `install` command for those clients.
+For the native port, run `code-review-graph doctor` and use the [Rust installation guide](operations/native-installation.md) for the executable and the [optional features guide](operations/native-optional-features.md) for feature dependencies. Python environment advice below applies to clients that still launch an older installation. Rerun the native `install` command for those clients.
 
 
 Start with `code-review-graph doctor`. It changes nothing and checks the usual
