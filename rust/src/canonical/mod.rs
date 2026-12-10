@@ -64,7 +64,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "10" } else { "9" };
+const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "12" } else { "11" };
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -294,9 +294,9 @@ pub fn index_sources(
             }
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
-                Some("1" | "2" | "3" | "4" | "5" | "7") => upgrade = true,
-                Some("6" | "8" | "9") if cfg!(crg_full_grammars) => upgrade = true,
-                Some("6" | "8" | "10") if !cfg!(crg_full_grammars) => anyhow::bail!(
+                Some("1" | "2" | "3" | "4" | "5" | "7" | "9") => upgrade = true,
+                Some("6" | "8" | "10" | "11") if cfg!(crg_full_grammars) => upgrade = true,
+                Some("6" | "8" | "10" | "12") if !cfg!(crg_full_grammars) => anyhow::bail!(
                     "this graph requires the full grammar pack; use a release build to update it"
                 ),
                 Some(INDEX_VERSION) => {}
@@ -781,7 +781,7 @@ fn edge(
 ) -> Result<()> {
     tx.prepare_cached(
         "INSERT INTO imported(kind,source,target,path,line,resolution) VALUES(?,?,?,?,?,?)
-        ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+1",
+        ON CONFLICT DO UPDATE SET occurrences=occurrences+1",
     )?
     .execute(params![kind, source, target, path, line as i64, resolution])?;
     Ok(())
@@ -796,7 +796,7 @@ fn import_edge(
     occurrences: i64,
 ) -> Result<()> {
     tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra,occurrences) VALUES('IMPORTS_FROM',?1,?2,?1,?3,?4,?5)
-        ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+excluded.occurrences")?
+        ON CONFLICT DO UPDATE SET occurrences=occurrences+excluded.occurrences")?
         .execute(params![path,target,line as i64,extra.to_string(),occurrences])?;
     Ok(())
 }
@@ -813,7 +813,8 @@ struct Writer<'a> {
 fn begin_edges(tx: &Transaction) -> Result<()> {
     tx.execute_batch("CREATE TEMP TABLE affected(file TEXT PRIMARY KEY);
             CREATE TEMP TABLE imported(kind TEXT,source TEXT,target TEXT,path TEXT,line INTEGER,resolution TEXT,extra TEXT DEFAULT '{}', hcl_rebound INTEGER DEFAULT 0, occurrences INTEGER NOT NULL DEFAULT 1,
-                PRIMARY KEY(kind,source,target,path,line))")?;
+                source_offset INTEGER GENERATED ALWAYS AS (coalesce(json_extract(extra,'$.source_offset'),-1)) VIRTUAL,
+                UNIQUE(kind,source,target,path,line,source_offset))")?;
     Ok(())
 }
 
@@ -825,7 +826,7 @@ fn replace_edges(tx: &Transaction) -> Result<()> {
                          ELSE json_set(json_remove(e.extra,'$.bare_call_target'),'$.bare_tested_by_source',json_extract(e.extra,'$.bare_call_target')) END
                     FROM imported e
                 JOIN nodes n ON n.qualified_name=e.source WHERE e.kind='CALLS' AND n.kind='Test' AND (n.language NOT IN ('rescript','vbnet') OR EXISTS(SELECT 1 FROM nodes f WHERE f.qualified_name=e.path AND f.is_test))
-                ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+excluded.occurrences;
+                ON CONFLICT DO UPDATE SET occurrences=occurrences+excluded.occurrences;
             INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at)
                 SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec') FROM imported ORDER BY rowid")?;
     Ok(())
@@ -1264,7 +1265,7 @@ impl Writer<'_> {
                 })
                 .flatten()
                 .map(|f| root.join(f).to_string_lossy().into_owned());
-            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1")?
+            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1")?
                 .execute(params![e.kind, qualified(path,&e.owner), robot.as_deref().or(snippet.as_deref()).or(php.as_deref()).or(local.as_deref()).or(reference.as_deref()).unwrap_or(&e.target), path, e.line as i64, e.extra.to_string()])?;
         }
         for (line, module) in &facts.cfamily.imports {
@@ -1357,7 +1358,7 @@ impl Writer<'_> {
         }
         let evidence = evidence::CallEvidence::new(root, relative, facts, source, paths, returns);
         let mut write_call=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra,occurrences) VALUES('CALLS',?,?,?,?,?,?,?)
-            ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra,occurrences=occurrences+excluded.occurrences")?;
+            ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+excluded.occurrences")?;
         let rust_target = |raw: &str| {
             if source.language != "rust" {
                 return None;

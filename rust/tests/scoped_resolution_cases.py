@@ -1,5 +1,6 @@
 """Check scoped resolver work against the resulting bindings on each MCP server."""
 
+import re
 import sqlite3
 
 from csharp_parity import update as edit_csharp
@@ -7,19 +8,38 @@ from differential import git
 
 
 def compare_scoped(repo, base, clients, sources, report):
-    def check(phase, expected, request=None):
+    def check(phase, expected, request=None, call_offsets=()):
         results = []
         for index, client in enumerate(clients):
-            stats = report(client, request or {}).get("scoped_resolution")
+            result = report(client, request or {})
+            stats = result.get("scoped_resolution")
             with sqlite3.connect(base / str(index) / "graph.db") as db:
                 stored = dict(db.execute(
                     "SELECT f.language,count(*) FROM edges e JOIN nodes f ON f.qualified_name=e.file_path "
                     "WHERE e.kind='CALLS' AND json_extract(e.extra,'$.scoped_resolved')=1 GROUP BY f.language"))
-            results.append((stats, stored))
+                if call_offsets:
+                    path = str(repo / "Offset.cs")
+                    rows = db.execute(
+                        "SELECT kind,source_qualified,target_qualified,line,json_extract(extra,'$.source_offset') "
+                        "FROM edges WHERE file_path=? AND kind IN ('CALLS','TESTED_BY') ORDER BY 1,5",
+                        (path,),
+                    ).fetchall()
+                    caller, callee = f"{path}::OffsetSpec.TestPair", f"{path}::OffsetSpec.Ping"
+                    assert rows == [(kind, source, target, 2, offset)
+                                    for kind, source, target in (("CALLS", caller, callee), ("TESTED_BY", callee, caller))
+                                    for offset in call_offsets], rows
+                    file_edges, = db.execute("SELECT count(*) FROM edges WHERE file_path=?", (path,)).fetchone()
+                    assert file_edges == 3 + 2 * len(call_offsets)
+                    if not request:
+                        assert result["total_edges"] == file_edges, (phase, result["total_edges"], file_edges)
+            results.append((stats, stored, result["total_edges"]))
         assert results[0] == results[1], (phase, results)
-        stats, stored = results[0]
+        stats, stored, _ = results[0]
         assert (stats and stats["calls_resolved"]) == expected, (phase, expected, results)
         print(f"{phase}: {expected} resolved this pass, stored {stored}", flush=True)
+        if call_offsets and not request:
+            print(f"Both builds emitted and stored {file_edges} edges, with call and test rows "
+                  f"at source offsets {call_offsets}.", flush=True)
         return stored
 
     def commit(message):
@@ -74,3 +94,12 @@ def compare_scoped(repo, base, clients, sources, report):
     assert check("PHP reparse and retained C# evidence repair", 2) == bound
     assert check("complete mixed build", 10, {"full_rebuild": True}) == bound
     check("unchanged mixed build", None)
+
+    for count in (2, 3):
+        calls = " ".join(["Ping();"] * count)
+        source = f"class OffsetSpec {{ static void Ping() {{}}\nvoid TestPair() {{ {calls} }} }}\n"
+        (repo / "Offset.cs").write_text(source)
+        commit(f"write {count} same-line call sites")
+        offsets = [m.start() for m in re.finditer(r"Ping\(\);", source)]
+        check("distinct C# call and test sites", count, call_offsets=offsets)
+    check("complete mixed build with same-line calls", 13, {"full_rebuild": True}, offsets)

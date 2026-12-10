@@ -13,16 +13,18 @@ from mcp_contract import WireClient
 from scoped_resolution_cases import compare_scoped
 
 
-def counts(client, arguments):
+def build_report(client, arguments):
     response = client.call(
         "tools/call", {"name": "build_or_update_graph_tool", "arguments": arguments}
     )["response"]["result"]
     assert not response.get("isError"), response
-    return {
-        k: response["structuredContent"][k]
-        for k in ("spring_resolution", "temporal_resolution", "hcl_resolution", "scoped_resolution")
-        if k in response["structuredContent"]
-    }
+    return response["structuredContent"]
+
+
+def counts(client, arguments):
+    result = build_report(client, arguments)
+    return {k: result[k] for k in ("spring_resolution", "temporal_resolution", "hcl_resolution", "scoped_resolution")
+            if k in result}
 
 
 def main():
@@ -133,7 +135,7 @@ def main():
                 elif phase == "no-op":
                     assert spring is None and temporal is None and hcl is None
                 print(phase, expected)
-            compare_scoped(repo, base, clients, csharp, counts)
+            compare_scoped(repo, base, clients, csharp, build_report)
         finally:
             for client in clients:
                 client.close()

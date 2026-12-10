@@ -38,6 +38,9 @@
 - The native MCP build summary now counts scoped calls resolved during that
   build. An incremental edit can resolve one call while the graph retains
   other bindings from earlier builds.
+- The index preserves calls at different source offsets on the same line,
+  including their test edges. Existing native indexes rebuild once on update
+  to recover call sites that older builds combined.
 - Incremental builds report how many affected flows they retraced after an edit.
   Restoring a function behind a TypeScript re-export reconnects its callers
   and reparses only the dependents identified by the previous graph. Existing

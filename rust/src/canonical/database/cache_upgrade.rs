@@ -5,6 +5,44 @@ use rusqlite::Connection;
 use std::fs;
 
 #[test]
+fn upgrade_restores_csharp_call_sites_collapsed_by_the_previous_index() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let db = root.join(".code-review-graph/graph.db");
+    fs::write(
+        root.join("Offset.cs"),
+        "class OffsetSpec { static void Ping() {}\nvoid TestPair() { Ping(); Ping(); } }\n",
+    )?;
+    index(&root, &db, true, Level::Full, false)?;
+    let stored = Connection::open(&db)?;
+    let sites = || -> Result<Vec<(String, i64)>> {
+        Ok(stored
+            .prepare(
+                "SELECT kind,json_extract(extra,'$.source_offset') FROM edges
+            WHERE kind IN ('CALLS','TESTED_BY') ORDER BY kind,2",
+            )?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    };
+    let expected = sites()?;
+    assert_eq!(expected.len(), 4);
+    stored.execute(
+        "DELETE FROM edges WHERE json_extract(extra,'$.source_offset')=?",
+        [expected[0].1],
+    )?;
+    assert_eq!(sites()?.len(), 2);
+    let previous = if cfg!(crg_full_grammars) { "10" } else { "9" };
+    stored.execute(
+        "UPDATE metadata SET value=? WHERE key='rust_index_version'",
+        [previous],
+    )?;
+    assert!(index(&root, &db, false, Level::Full, false)?.full);
+    assert_eq!(sites()?, expected);
+    assert!(!index(&root, &db, false, Level::Full, false)?.full);
+    Ok(())
+}
+
+#[test]
 fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Result<()> {
     let mut versions = vec![("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6), ("5", 7)];
     if cfg!(crg_full_grammars) {

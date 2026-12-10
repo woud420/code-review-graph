@@ -160,9 +160,9 @@ impl Modules {
         let file = Path::new(path);
         for (raw, line) in &facts.modules {
             let target = self.import(file, raw);
-            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,hcl_rebound) VALUES('IMPORTS_FROM',?1,?2,?1,?3,?4) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+1")?.execute(params![path,target,*line as i64,target!=*raw])?;
+            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,hcl_rebound) VALUES('IMPORTS_FROM',?1,?2,?1,?3,?4) ON CONFLICT DO UPDATE SET occurrences=occurrences+1")?.execute(params![path,target,*line as i64,target!=*raw])?;
         }
-        let mut save=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra,hcl_rebound) VALUES('REFERENCES',?,?,?,?,?,?,?) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+1")?;
+        let mut save=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra,hcl_rebound) VALUES('REFERENCES',?,?,?,?,?,?,?) ON CONFLICT DO UPDATE SET occurrences=occurrences+1")?;
         for (owner, name, line) in &facts.references {
             let (target, resolution, extra) = if let Some(found) = self.resolve(file, name) {
                 (
