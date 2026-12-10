@@ -15,6 +15,8 @@ target/release/code-review-graph serve --repo /absolute/path/to/project
 
 Open a successful [Rust workflow run on the fork](https://github.com/woud420/code-review-graph/actions/workflows/rust.yml?query=branch%3Arust-port-proof). Under **Artifacts**, download `code-review-graph-macOS-ARM64` for Apple Silicon or `code-review-graph-Linux-X64` for x86-64 Linux. Unzip the download, then extract its `.tar.gz` in a directory you intend to keep. It contains the CLI, `crg-daemon` and the Action's `crg-render-pr-comment`.
 
+For on-device semantic search, choose the artifact for your platform ending in `-local-embeddings`. It includes the same commands and grammars plus CPU inference for supported models. Run `code-review-graph embed --repo /absolute/path/to/project --provider local` to create the vectors. The first use downloads the pinned MiniLM model. [Model formats and offline use](#local-cpu-embeddings)
+
 From that directory, run the following against your project. The preview shows which launcher Codex will use. Run the same install command without `--dry-run` to apply it, then restart the graph server in your client.
 
 ```sh

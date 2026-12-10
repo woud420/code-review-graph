@@ -28,14 +28,14 @@ export class StatusBar implements vscode.Disposable {
      * @param reader  The open SQLite reader, or `undefined` if no database
      *                is loaded.
      */
-    update(reader: SqliteReader | undefined): void {
+    async update(reader: SqliteReader | undefined): Promise<void> {
         if (!reader) {
             this.item.text = '$(warning) Code Graph: Not built';
             this.item.tooltip = 'Click to build';
             return;
         }
 
-        const stats = reader.getStats();
+        const stats = await reader.getStats();
 
         const lastUpdated = stats.lastUpdated;
         const isOutdated = this.isOlderThanOneHour(lastUpdated);

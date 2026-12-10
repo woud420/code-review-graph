@@ -153,7 +153,7 @@ export class GraphWebviewPanel {
    * If an impact radius was provided, send only those nodes/edges.
    * Otherwise send the full graph.
    */
-  private sendGraphData(): void {
+  private async sendGraphData(): Promise<void> {
     let nodes;
     let edges;
 
@@ -165,10 +165,10 @@ export class GraphWebviewPanel {
       edges = this.impactRadius.edges;
     } else {
       // Load all nodes and edges
-      const files = this.reader.getAllFiles();
-      nodes = files.flatMap((f) => this.reader.getNodesByFile(f));
+      const files = await this.reader.getAllFiles();
+      nodes = (await Promise.all(files.map(f => this.reader.getNodesByFile(f)))).flat();
       const qualifiedNames = new Set(nodes.map((n) => n.qualifiedName));
-      edges = this.reader.getEdgesAmong(qualifiedNames);
+      edges = await this.reader.getEdgesAmong(qualifiedNames);
     }
 
     // Enforce maxNodes setting

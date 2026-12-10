@@ -65,7 +65,7 @@ async function navigateToNode(
  * Register the `codeReviewGraph.search` command.
  *
  * Opens a QuickPick with live filtering:
- *  - As the user types, `reader.searchNodes(value, 20)` is called.
+ *  - As the user types, `await reader.searchNodes(value, 20)` is called.
  *  - Results are displayed with kind-specific icons.
  *  - On accept, the editor navigates to the selected node.
  */
@@ -99,8 +99,9 @@ export function registerSearchCommand(
           return;
         }
 
-        debounceTimer = setTimeout(() => {
-          const results = reader.searchNodes(value, 20);
+        debounceTimer = setTimeout(async () => {
+          const results = await reader.searchNodes(value, 20);
+          if (quickPick.value !== value) { return; }
           quickPick.items = results.map((node) =>
             nodeToQuickPickItem(node, workspaceRoot),
           );

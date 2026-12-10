@@ -230,7 +230,7 @@ impl ServerHandler for Server {
     ) -> Result<CallToolResponse, ErrorData> {
         let root = self.root.clone();
         let name = request.name.into_owned();
-        let args = request.arguments.unwrap_or_default();
+        let mut args = request.arguments.unwrap_or_default();
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
             return Ok(CallToolResult::error(vec![ContentBlock::text(format!(
                 "Unknown tool: '{name}'"
@@ -256,6 +256,17 @@ impl ServerHandler for Server {
                     );
                 }
                 return Ok(CallToolResult::error(vec![ContentBlock::text(message)]).into());
+            }
+        }
+        if let Some(properties) = tool
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object)
+        {
+            for (key, schema) in properties {
+                if let Some(default) = schema.get("default").filter(|value| !value.is_null()) {
+                    args.entry(key).or_insert_with(|| default.clone());
+                }
             }
         }
         let hints = self.hints.clone();

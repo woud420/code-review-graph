@@ -5,7 +5,7 @@ on:
     branches: [rust-port-proof]
   pull_request:
     branches-ignore: [main, testing, staging]
-    paths: ['rust/**', 'Dockerfile', '.dockerignore', 'Cargo.*', 'rust-toolchain.toml', 'Makefile', '.github/workflows/rust.yml']
+    paths: ['rust/**', 'code-review-graph-vscode/**', 'Dockerfile', '.dockerignore', 'Cargo.*', 'rust-toolchain.toml', 'Makefile', '.github/workflows/rust.yml']
   workflow_dispatch:
   workflow_call:
 
@@ -23,7 +23,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make check
-      - run: make build
+      - run: make native-archive ARCHIVE="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
       - name: Verify the release grammar inventory
         run: cargo test --release --locked --lib full_grammar_inventory_matches_the_pinned_python_pack
       - name: Verify the native database schema matches the VS Code extension
@@ -42,9 +42,6 @@ jobs:
           tar -tzf target/package/code-review-graph-rs-*.crate > "$RUNNER_TEMP/package-members"
           if grep -E '\.py[co]?$' "$RUNNER_TEMP/package-members"; then exit 1; fi
           asset="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
-          tar -czf "$asset" -C target/release code-review-graph crg-daemon crg-render-pr-comment \
-            -C "$GITHUB_WORKSPACE/rust" LICENSE assets/visualization/D3-LICENSE grammar-pack/LICENSE \
-            grammar-pack/UPSTREAM.md vendor/numpy/LICENSE vendor/tree-sitter-bibtex/LICENSE vendor/tree-sitter-embedded-template/LICENSE
           mkdir "$RUNNER_TEMP/native"
           tar -xzf "$asset" -C "$RUNNER_TEMP/native"
           env PATH="" "$RUNNER_TEMP/native/code-review-graph" --version
@@ -128,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        check: [google, minimax, tokenizer, svg, enrichment, local-embeddings, leiden, svn, grammar-pack]
+        check: [google, minimax, tokenizer, svg, enrichment, local-embeddings, local-embeddings-linux, leiden, svn, grammar-pack]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -160,9 +157,23 @@ jobs:
               uv sync --project reference --python 3.12 --frozen
               make svn-parity REFERENCE=reference PYTHON="$oracle"
               ;;
-            local-embeddings)
-              uv sync --project reference --python 3.12 --frozen --extra embeddings
-              make local-embedding-parity REFERENCE=reference PYTHON="$oracle" LOCAL_EMBEDDING_TARGET_DIR=target
+            local-embeddings|local-embeddings-linux)
+              archive="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}-local-embeddings.tar.gz"
+              make native-archive FEATURES=local-embeddings ARCHIVE="$archive"
+              mkdir "$RUNNER_TEMP/native-local"
+              tar -xzf "$archive" -C "$RUNNER_TEMP/native-local"
+              binary="$RUNNER_TEMP/native-local/code-review-graph"
+              if [[ "$CHECK" == local-embeddings ]]; then
+                uv sync --project reference --python 3.12 --frozen --extra embeddings
+                "$oracle" -B rust/tests/local_embedding_parity.py --upstream reference --binary "$binary"
+              else
+                repo="$RUNNER_TEMP/embedding-smoke"
+                mkdir "$repo"
+                printf 'def invoice_total():\n    return 42\n' > "$repo/billing.py"
+                env PATH="" "$binary" build --repo "$repo" -q
+                env PATH="" "$binary" embed --repo "$repo" --provider local
+                test "$(sqlite3 "$repo/.code-review-graph/graph.db" "SELECT count(*) FROM embeddings WHERE qualified_name LIKE '%::invoice_total' AND length(vector)=384*4")" = 1
+              fi
               ;;
             google)
               uv sync --project reference --python 3.12 --frozen --extra google-embeddings
@@ -189,3 +200,40 @@ jobs:
               make svg-parity REFERENCE=reference PYTHON="$oracle" SVG_TARGET_DIR=target
               ;;
           esac
+      - uses: actions/upload-artifact@v4
+        if: startsWith(matrix.check, 'local-embeddings')
+        with:
+          name: code-review-graph-${{ runner.os }}-${{ runner.arch }}-local-embeddings
+          path: code-review-graph-*-local-embeddings.tar.gz
+          if-no-files-found: error
+
+  vsix:
+    name: Installed VSIX (VS Code ${{ matrix.vscode }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        vscode: ['1.85.2', stable]
+    defaults:
+      run:
+        working-directory: code-review-graph-vscode
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: code-review-graph-vscode/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm test
+      - run: xvfb-run -a npm run test:vsix -- "${{ matrix.vscode }}"
+        env:
+          CRG_VSIX_OUT: ${{ runner.temp }}/code-review-graph.vsix
+      - uses: actions/upload-artifact@v4
+        if: matrix.vscode == 'stable'
+        with:
+          name: code-review-graph-vsix
+          path: ${{ runner.temp }}/code-review-graph.vsix
+          if-no-files-found: error

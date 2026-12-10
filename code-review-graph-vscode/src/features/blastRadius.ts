@@ -40,7 +40,7 @@ export function registerBlastRadiusCommand(
             const cursorLine = editor.selection.active.line + 1; // 1-based
 
             // --- Resolve node at cursor ---
-            const nodeAtCursor = reader.getNodeAtCursor(absFilePath, cursorLine);
+            const nodeAtCursor = await reader.getNodeAtCursor(absFilePath, cursorLine);
 
             // Determine the file path to feed into getImpactRadius.
             // If we found a node, use its filePath (which is the canonical path
@@ -52,7 +52,7 @@ export function registerBlastRadiusCommand(
             const depth = config.get<number>('blastRadiusDepth', 2);
 
             // --- Compute blast radius ---
-            const impact = reader.getImpactRadius([filePath], depth);
+            const impact = await reader.getImpactRadius([filePath], depth);
 
             // --- Update tree provider ---
             blastRadiusProvider.setResults(impact.changedNodes, impact.impactedNodes);

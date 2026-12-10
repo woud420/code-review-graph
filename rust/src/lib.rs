@@ -6,6 +6,6 @@ pub mod mcp;
 pub mod model;
 mod parser;
 pub use graph::random;
-pub use parser::parse_file;
+pub use parser::{parse_file, parse_file_in_repo};
 pub mod registry;
 mod tsconfig;

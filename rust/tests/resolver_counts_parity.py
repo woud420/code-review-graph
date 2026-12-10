@@ -10,6 +10,7 @@ from canonical_parity import read_graph
 from csharp_parity import check_project_updates, corpus as csharp_corpus
 from differential import git, new_repo, verify_source
 from mcp_contract import WireClient
+from python_import_counts import check_python_imports
 from scoped_resolution_cases import compare_scoped
 
 
@@ -154,6 +155,7 @@ def main():
                 elif phase == "no-op":
                     assert spring is None and temporal is None and hcl is None
                 print(phase, expected)
+            check_python_imports(repo, base, clients, build_report)
             compare_scoped(repo, base, clients, csharp, build_report)
             check_project_updates(repo, base, clients, build_report)
         finally:

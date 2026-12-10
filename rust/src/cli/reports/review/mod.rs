@@ -106,8 +106,8 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value) -> Result<Value>
         let ni = radius.impacted.len();
         let fe = radius.files.len();
         let et = radius.edges.len();
-        let nc = limit.min(200);
-        let ec = limit.min(300);
+        let nc = limit.min(100);
+        let ec = limit.min(150);
         let cut = files.len() > file_cap
             || fe > file_cap
             || cn > nc

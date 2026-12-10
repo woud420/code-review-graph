@@ -2,7 +2,7 @@ mod csharp;
 mod csharp_index;
 mod php;
 use crate::model::{BuildReport, Hit, Import, ParsedFile, Stats};
-use crate::parser::parse_file;
+use crate::parser::parse_file_in_repo;
 use anyhow::{Context, Result, ensure};
 pub mod discovery;
 mod java;
@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 10 } else { 9 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 12 } else { 11 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
@@ -52,7 +52,8 @@ fn validate(conn: &Connection) -> Result<()> {
         "this is not a code-review-graph-rs database"
     );
     ensure!(
-        (1..=SCHEMA_VERSION).contains(&version) && (version != 8 || cfg!(crg_full_grammars)),
+        (1..=SCHEMA_VERSION).contains(&version)
+            && (!matches!(version, 8 | 10) || cfg!(crg_full_grammars)),
         "unsupported Rust graph schema {version}"
     );
     Ok(())
@@ -200,7 +201,7 @@ impl Graph {
             } else if sql {
                 crate::parser::sql::parse(path, source, membership)
             } else {
-                parse_file(path, source)
+                parse_file_in_repo(path, source, Some(&root))
             })
             .with_context(|| format!("parsing {file}"))?;
             store_file(&tx, &file, &hash, &facts, source.lines().count())?;

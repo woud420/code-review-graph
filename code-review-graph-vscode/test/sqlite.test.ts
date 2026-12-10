@@ -11,7 +11,7 @@ import { after, before, describe, it } from 'node:test';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import Database from 'better-sqlite3';
+import { DatabaseSync as Database } from 'node:sqlite';
 import { SqliteReader, GraphNode, GraphEdge } from '../src/backend/sqlite';
 
 // ---------------------------------------------------------------------------
@@ -217,12 +217,11 @@ function createTestDb(): string {
     'INSERT INTO metadata (key, value) VALUES (?, ?)'
   );
 
-  const insertMany = db.transaction(() => {
+  db.exec("BEGIN");
     for (const n of TEST_NODES) { insertNode.run(n); }
     for (const e of TEST_EDGES) { insertEdge.run(e); }
     insertMeta.run('last_updated', '2025-06-15T10:30:00Z');
-  });
-  insertMany();
+  db.exec("COMMIT");
   db.close();
 
   return dbPath;
@@ -245,26 +244,26 @@ describe('SqliteReader', () => {
   let dbPath: string;
   let reader: SqliteReader;
 
-  before(() => {
+  before(async () => {
     dbPath = createTestDb();
-    reader = new SqliteReader(dbPath);
+    reader = await SqliteReader.create(dbPath);
   });
 
-  after(() => {
-    reader.close();
+  after(async () => {
+    await reader.close();
     cleanup(dbPath);
   });
 
   // -- isValid ------------------------------------------------------------
 
-  it('isValid() returns true for a properly initialised database', () => {
-    assert.strictEqual(reader.isValid(), true);
+  it('isValid() returns true for a properly initialised database', async () => {
+    assert.strictEqual(await reader.isValid(), true);
   });
 
   // -- getAllFiles ---------------------------------------------------------
 
-  it('getAllFiles() returns file paths ordered alphabetically', () => {
-    const files = reader.getAllFiles();
+  it('getAllFiles() returns file paths ordered alphabetically', async () => {
+    const files = await reader.getAllFiles();
     assert.deepStrictEqual(files, [
       'src/auth.py',
       'src/routes.py',
@@ -274,8 +273,8 @@ describe('SqliteReader', () => {
 
   // -- getNodesByFile -----------------------------------------------------
 
-  it('getNodesByFile() returns nodes ordered by line_start', () => {
-    const nodes = reader.getNodesByFile('src/auth.py');
+  it('getNodesByFile() returns nodes ordered by line_start', async () => {
+    const nodes = await reader.getNodesByFile('src/auth.py');
     assert.strictEqual(nodes.length, 3); // File + login + logout
 
     // Verify ordering
@@ -293,46 +292,46 @@ describe('SqliteReader', () => {
 
   // -- getNode ------------------------------------------------------------
 
-  it('getNode() returns a single node by qualified name', () => {
-    const node = reader.getNode('src/auth.py::login');
+  it('getNode() returns a single node by qualified name', async () => {
+    const node = await reader.getNode('src/auth.py::login');
     assert.ok(node);
     assert.strictEqual(node.kind, 'Function');
     assert.strictEqual(node.name, 'login');
     assert.strictEqual(node.params, '(username, password)');
   });
 
-  it('getNode() returns undefined for non-existent qualified name', () => {
-    const node = reader.getNode('src/auth.py::nonexistent');
+  it('getNode() returns undefined for non-existent qualified name', async () => {
+    const node = await reader.getNode('src/auth.py::nonexistent');
     assert.strictEqual(node, undefined);
   });
 
   // -- getNodeAtCursor ----------------------------------------------------
 
-  it('getNodeAtCursor() returns the innermost node at the cursor', () => {
+  it('getNodeAtCursor() returns the innermost node at the cursor', async () => {
     // Line 10 is inside login (5-20) and inside auth.py (1-50).
     // login has the smaller span so it should be returned.
-    const node = reader.getNodeAtCursor('src/auth.py', 10);
+    const node = await reader.getNodeAtCursor('src/auth.py', 10);
     assert.ok(node);
     assert.strictEqual(node.name, 'login');
   });
 
-  it('getNodeAtCursor() returns the File node when cursor is outside functions', () => {
+  it('getNodeAtCursor() returns the File node when cursor is outside functions', async () => {
     // Line 45 is inside auth.py (1-50) but outside both functions.
-    const node = reader.getNodeAtCursor('src/auth.py', 45);
+    const node = await reader.getNodeAtCursor('src/auth.py', 45);
     assert.ok(node);
     assert.strictEqual(node.kind, 'File');
     assert.strictEqual(node.name, 'auth.py');
   });
 
-  it('getNodeAtCursor() returns undefined when no node covers the line', () => {
-    const node = reader.getNodeAtCursor('src/auth.py', 999);
+  it('getNodeAtCursor() returns undefined when no node covers the line', async () => {
+    const node = await reader.getNodeAtCursor('src/auth.py', 999);
     assert.strictEqual(node, undefined);
   });
 
   // -- getEdgesBySource ---------------------------------------------------
 
-  it('getEdgesBySource() returns outgoing edges', () => {
-    const edges = reader.getEdgesBySource('src/routes.py::handle_login');
+  it('getEdgesBySource() returns outgoing edges', async () => {
+    const edges = await reader.getEdgesBySource('src/routes.py::handle_login');
     assert.strictEqual(edges.length, 1);
     assert.strictEqual(edges[0].kind, 'CALLS');
     assert.strictEqual(edges[0].targetQualified, 'src/auth.py::login');
@@ -341,8 +340,8 @@ describe('SqliteReader', () => {
 
   // -- getEdgesByTarget ---------------------------------------------------
 
-  it('getEdgesByTarget() returns incoming edges', () => {
-    const edges = reader.getEdgesByTarget('src/auth.py::login');
+  it('getEdgesByTarget() returns incoming edges', async () => {
+    const edges = await reader.getEdgesByTarget('src/auth.py::login');
     // CALLS from handle_login + CONTAINS from auth.py
     assert.strictEqual(edges.length, 2);
     const kinds = edges.map((e) => e.kind).sort();
@@ -351,13 +350,13 @@ describe('SqliteReader', () => {
 
   // -- getEdgesAmong ------------------------------------------------------
 
-  it('getEdgesAmong() returns only edges within the given set', () => {
+  it('getEdgesAmong() returns only edges within the given set', async () => {
     const qns = new Set([
       'src/routes.py::handle_login',
       'src/auth.py::login',
       'src/auth.py',
     ]);
-    const edges = reader.getEdgesAmong(qns);
+    const edges = await reader.getEdgesAmong(qns);
     // Should include: CALLS handle_login->login, CONTAINS auth.py->login,
     // IMPORTS_FROM routes.py->auth.py only if routes.py is in set (it's not).
     assert.ok(edges.length >= 2);
@@ -367,35 +366,35 @@ describe('SqliteReader', () => {
     }
   });
 
-  it('getEdgesAmong() returns empty array for empty set', () => {
-    const edges = reader.getEdgesAmong(new Set());
+  it('getEdgesAmong() returns empty array for empty set', async () => {
+    const edges = await reader.getEdgesAmong(new Set());
     assert.deepStrictEqual(edges, []);
   });
 
   // -- searchNodes --------------------------------------------------------
 
-  it('searchNodes() finds nodes by name substring', () => {
-    const results = reader.searchNodes('login');
+  it('searchNodes() finds nodes by name substring', async () => {
+    const results = await reader.searchNodes('login');
     assert.ok(results.length >= 2); // login, handle_login, test_login
     const names = results.map((n) => n.name);
     assert.ok(names.includes('login'));
     assert.ok(names.includes('handle_login'));
   });
 
-  it('searchNodes() respects limit', () => {
-    const results = reader.searchNodes('login', 1);
+  it('searchNodes() respects limit', async () => {
+    const results = await reader.searchNodes('login', 1);
     assert.strictEqual(results.length, 1);
   });
 
-  it('searchNodes() returns empty for no match', () => {
-    const results = reader.searchNodes('zzz_no_match_zzz');
+  it('searchNodes() returns empty for no match', async () => {
+    const results = await reader.searchNodes('zzz_no_match_zzz');
     assert.deepStrictEqual(results, []);
   });
 
   // -- getStats -----------------------------------------------------------
 
-  it('getStats() returns correct aggregate counts', () => {
-    const stats = reader.getStats();
+  it('getStats() returns correct aggregate counts', async () => {
+    const stats = await reader.getStats();
     assert.strictEqual(stats.totalNodes, TEST_NODES.length);
     assert.strictEqual(stats.totalEdges, TEST_EDGES.length);
     assert.strictEqual(stats.filesCount, 3); // 3 File nodes
@@ -417,20 +416,20 @@ describe('SqliteReader', () => {
 
   // -- getMetadata --------------------------------------------------------
 
-  it('getMetadata() returns stored value', () => {
-    const val = reader.getMetadata('last_updated');
+  it('getMetadata() returns stored value', async () => {
+    const val = await reader.getMetadata('last_updated');
     assert.strictEqual(val, '2025-06-15T10:30:00Z');
   });
 
-  it('getMetadata() returns undefined for missing key', () => {
-    const val = reader.getMetadata('nonexistent_key');
+  it('getMetadata() returns undefined for missing key', async () => {
+    const val = await reader.getMetadata('nonexistent_key');
     assert.strictEqual(val, undefined);
   });
 
   // -- getImpactRadius ----------------------------------------------------
 
-  it('getImpactRadius() finds changed and impacted nodes', () => {
-    const result = reader.getImpactRadius(['src/auth.py'], 2);
+  it('getImpactRadius() finds changed and impacted nodes', async () => {
+    const result = await reader.getImpactRadius(['src/auth.py'], 2);
 
     // Changed nodes: everything in auth.py (File + login + logout)
     assert.strictEqual(result.changedNodes.length, 3);
@@ -466,14 +465,14 @@ describe('SqliteReader', () => {
     );
   });
 
-  it('getImpactRadius() with depth 0 returns only seeds, no impacted nodes', () => {
-    const result = reader.getImpactRadius(['src/auth.py'], 0);
+  it('getImpactRadius() with depth 0 returns only seeds, no impacted nodes', async () => {
+    const result = await reader.getImpactRadius(['src/auth.py'], 0);
     assert.strictEqual(result.changedNodes.length, 3);
     assert.strictEqual(result.impactedNodes.length, 0);
   });
 
-  it('getImpactRadius() for non-existent file returns empty', () => {
-    const result = reader.getImpactRadius(['nonexistent.py']);
+  it('getImpactRadius() for non-existent file returns empty', async () => {
+    const result = await reader.getImpactRadius(['nonexistent.py']);
     assert.strictEqual(result.changedNodes.length, 0);
     assert.strictEqual(result.impactedNodes.length, 0);
     assert.strictEqual(result.impactedFiles.length, 0);
@@ -481,20 +480,18 @@ describe('SqliteReader', () => {
 
   // -- close / isValid after close ----------------------------------------
 
-  it('isValid() returns false after close()', () => {
+  it('isValid() returns false after close()', async () => {
     const tmpPath = createTestDb();
-    const tmpReader = new SqliteReader(tmpPath);
-    assert.strictEqual(tmpReader.isValid(), true);
-    tmpReader.close();
-    assert.strictEqual(tmpReader.isValid(), false);
+    const tmpReader = await SqliteReader.create(tmpPath);
+    assert.strictEqual(await tmpReader.isValid(), true);
+    await tmpReader.close();
+    assert.strictEqual(await tmpReader.isValid(), false);
     cleanup(tmpPath);
   });
 
   // -- constructor retry on bad path --------------------------------------
 
-  it('constructor throws after retries for a non-existent path', () => {
-    assert.throws(() => {
-      new SqliteReader('/nonexistent/path/to/database.db');
-    });
+  it('constructor throws after retries for a non-existent path', async () => {
+    await assert.rejects(SqliteReader.create('/nonexistent/path/to/database.db'));
   });
 });

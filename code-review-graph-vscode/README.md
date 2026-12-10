@@ -21,9 +21,9 @@ Visualise code dependencies, blast radius, and review context from your code gra
 
 ### 1. Install the Extension
 
-Install **Code Review Graph** from the VS Code Marketplace. Then check its
-version under Extensions: it must be new enough for your CLI (see
-[Versions](#versions)).
+Download the `code-review-graph-vsix` artifact from a successful run of the fork’s [Rust port workflow](https://github.com/woud420/code-review-graph/actions/workflows/rust.yml?query=branch%3Arust-port-proof). Extract the ZIP, then select **Extensions → … → Install from VSIX** and choose `code-review-graph.vsix`. The stable VS Code test installs that same file.
+
+Open a workspace containing `.code-review-graph/graph.db` to browse an existing graph. The extension uses the editor host’s SQLite reader, including on VS Code 1.85. Install the native backend to build or update a graph.
 
 ### 2. Install the Backend
 
@@ -91,7 +91,7 @@ use it with CLI 2.4.0.
 ## Requirements
 
 - VS Code 1.85+
-- The native CLI on PATH, or its absolute path in `codeReviewGraph.cliPath`
+- For builds and updates, the native CLI on PATH or its absolute path in `codeReviewGraph.cliPath`
 - A workspace with source code to analyse
 
 ## Links

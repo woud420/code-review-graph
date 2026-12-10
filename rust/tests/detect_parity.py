@@ -7,6 +7,7 @@ import sqlite3
 import sys
 import tempfile
 
+from differential import git, new_repo
 from mcp_contract import WireClient
 from public_parity import pinned_reference, run
 
@@ -20,6 +21,61 @@ def calls(prefix, repo, env, cases):
         return [client.call("tools/call", {"name": tool, "arguments": args}) for tool, args in cases]
     finally:
         client.close()
+
+
+def compare_brief_sites(root, implementations):
+    repo = root / "ranked-callers"
+    new_repo(repo, {
+        "service.py": (
+            "def dispatch():\n    return 1\n\n"
+            "def zebra(): return dispatch()\n"
+            "def middle(): return dispatch()\n"
+            "def alpha(): return dispatch()\n"
+        ),
+        "test_service.py": (
+            "from service import dispatch\n\n"
+            "def test_zebra(): assert dispatch()\n"
+            "def test_middle(): assert dispatch()\n"
+            "def test_alpha(): assert dispatch()\n"
+        ),
+    })
+    graph = repo / "service.py"
+    sides = [(cmd, dict(env, CRG_HOME=str(root / f"home-{i}"),
+                        CRG_DATA_DIR=str(root / f"index-{i}"))) for i, (cmd, env) in enumerate(implementations)]
+    for command, env in sides:
+        build = run(command + ["build"], repo, env)
+        assert build["exit"] == 0, build
+    graph.write_text(graph.read_text().replace("return 1", "return 2"))
+    git(repo, "add", "service.py")
+    git(repo, "commit", "-qm", "Change the returned value")
+    for command, env in sides:
+        update = run(command + ["update"], repo, env)
+        assert update["exit"] == 0, update
+    reports = [run(command + ["detect-changes", "--brief"], repo, env) for command, env in sides]
+    assert reports[0]["exit"] == 0, reports[0]
+    assert "called by zebra, middle and 1 more" in reports[0]["stdout"], reports[0]
+    assert "tested by test_zebra, test_middle and 1 more" in reports[0]["stdout"], reports[0]
+    assert reports[0] == reports[1], reports
+    command, env = sides[1]
+    # Legacy native indexes ordered calls by caller and target instead of parse order.
+    with sqlite3.connect(Path(env["CRG_DATA_DIR"]) / "graph.db") as db:
+        version, = db.execute("SELECT value FROM metadata WHERE key='rust_index_version'").fetchone()
+        previous = {"13": "11", "14": "12"}[version]
+        db.execute("UPDATE metadata SET value=? WHERE key='rust_index_version'", (previous,))
+        db.execute("UPDATE edges SET id=(SELECT max(id)+1 FROM edges) "
+                   "WHERE kind='CALLS' AND source_qualified LIKE '%::zebra' AND target_qualified LIKE '%::dispatch'")
+        db.execute("UPDATE edges SET id=(SELECT max(id)+1 FROM edges) "
+                   "WHERE kind='TESTED_BY' AND target_qualified LIKE '%::test_zebra' AND source_qualified LIKE '%::dispatch'")
+    read_only = run(command + ["detect-changes", "--brief"], repo, env)
+    assert read_only["exit"] == 0 and read_only != reports[0], read_only
+    with sqlite3.connect(Path(env["CRG_DATA_DIR"]) / "graph.db") as db:
+        assert db.execute("SELECT value FROM metadata WHERE key='rust_index_version'").fetchone() == (previous,)
+    update = run(command + ["update"], repo, env)
+    assert update["exit"] == 0 and "Full rebuild" in update["stdout"], update
+    assert run(command + ["detect-changes", "--brief"], repo, env) == reports[0]
+    noop = run(command + ["update"], repo, env)
+    assert noop["exit"] == 0 and "0 files updated" in noop["stdout"], noop
+    print("Independent indexes preserve within-file caller and test order; an old native index upgrades once")
 
 
 def compare(root, binary, source):
@@ -90,6 +146,7 @@ def compare(root, binary, source):
             removed = results[0]["removed_symbols"]
             assert any(r["name"] == "obsolete" and r["used_by_total"] for r in removed), removed
     print(f"{cli_count} change CLI and {wire_count} MCP wire comparisons matched")
+    compare_brief_sites(root, [(py, ref_env), (rust, env)])
 
 
 if __name__ == "__main__":

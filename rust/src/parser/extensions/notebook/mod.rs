@@ -47,7 +47,7 @@ fn imports(n: Node<'_>, s: &str, edges: &mut Vec<Edge>) {
         imports(c, s, edges);
     }
 }
-pub(super) fn parse(path: &Path, s: &str) -> Result<ParsedFile> {
+pub(super) fn parse(path: &Path, s: &str, test_file: bool) -> Result<ParsedFile> {
     let mut file = ParsedFile::default();
     let parsed = if export(path, s) {
         file.syntax.file = json!({"notebook_format":"databricks_py"});
@@ -113,7 +113,7 @@ pub(super) fn parse(path: &Path, s: &str) -> Result<ParsedFile> {
         let tree = parser.parse(&code, None).context("parsing notebook code")?;
         let mut group = if lang == "python" {
             imports(tree.root_node(), &code, &mut file.syntax.edges);
-            python::extract(tree.root_node(), &code)
+            python::extract(tree.root_node(), &code, test_file)
         } else {
             let mut r = ParsedFile::default();
             super::r::walk(tree.root_node(), &code, &mut r, "", "<module>");

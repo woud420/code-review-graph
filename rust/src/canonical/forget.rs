@@ -268,6 +268,7 @@ pub fn run(
         }
     }
     replace_edges(&tx)?;
+    super::python_imports::resolve(&tx)?;
     set_metadata(&tx, "intentionally_incomplete", "1")?;
     report.derived = Some(postprocess::process(&tx, postprocess::Level::Full, false)?);
     let vectors = tx.query_row(

@@ -17,6 +17,9 @@ import { StatusBar } from "./views/statusBar";
 import { ScmDecorationProvider } from "./features/scmDecorations";
 
 let sqliteReader: SqliteReader | undefined;
+let refreshGraph: () => Promise<void> = async () => {};
+let pendingRefresh = Promise.resolve();
+let shuttingDown = false;
 let autoUpdateTimer: ReturnType<typeof setTimeout> | undefined;
 let scmDecorationProvider: ScmDecorationProvider | undefined;
 
@@ -63,7 +66,7 @@ function getWorkspaceRoot(): string | undefined {
  */
 async function navigateToNode(node: GraphNode): Promise<void> {
   const workspaceRoot = getWorkspaceRoot();
-  const filePath = workspaceRoot
+  const filePath = workspaceRoot && !path.isAbsolute(node.filePath)
     ? path.join(workspaceRoot, node.filePath)
     : node.filePath;
 
@@ -93,7 +96,7 @@ function registerCommands(
 
         const result = await cli.buildGraph(workspaceRoot);
         if (result.success) {
-          await reinitialize(context);
+          await refreshGraph();
           vscode.window.showInformationMessage("Code Graph: Build complete.");
         } else {
           vscode.window.showErrorMessage(
@@ -160,7 +163,7 @@ function registerCommands(
         }
 
         // Find the file for this node and compute impact radius
-        const node = sqliteReader.getNode(qualifiedName);
+        const node = await sqliteReader.getNode(qualifiedName);
         if (!node) {
           vscode.window.showInformationMessage(
             `Code Graph: Node "${qualifiedName}" not found.`
@@ -170,7 +173,7 @@ function registerCommands(
 
         const config = vscode.workspace.getConfiguration("codeReviewGraph");
         const depth = config.get<number>("blastRadiusDepth", 2);
-        const impact = sqliteReader.getImpactRadius([node.filePath], depth);
+        const impact = await sqliteReader.getImpactRadius([node.filePath], depth);
 
         if (impact.impactedNodes.length === 0) {
           vscode.window.showInformationMessage(
@@ -208,7 +211,7 @@ function registerCommands(
           return;
         }
 
-        const edges = sqliteReader.getEdgesByTarget(qualifiedName);
+        const edges = await sqliteReader.getEdgesByTarget(qualifiedName);
         const callerEdges = edges.filter((e) => e.kind === "CALLS");
 
         if (callerEdges.length === 0) {
@@ -218,8 +221,8 @@ function registerCommands(
           return;
         }
 
-        const items = callerEdges.map((e) => {
-          const callerNode = sqliteReader!.getNode(e.sourceQualified);
+        const items = await Promise.all(callerEdges.map(async (e) => {
+          const callerNode = await sqliteReader!.getNode(e.sourceQualified);
           return {
             label: callerNode?.name ?? e.sourceQualified,
             description: callerNode?.filePath ?? e.filePath,
@@ -227,7 +230,7 @@ function registerCommands(
             node: callerNode,
             edge: e,
           };
-        });
+        }));
 
         const selected = await vscode.window.showQuickPick(items, {
           placeHolder: `Callers of ${qualifiedName}`,
@@ -263,11 +266,11 @@ function registerCommands(
         }
 
         // Find tests via TESTED_BY edges
-        const edges = sqliteReader.getEdgesByTarget(qualifiedName);
+        const edges = await sqliteReader.getEdgesByTarget(qualifiedName);
         const testEdges = edges.filter((e) => e.kind === "TESTED_BY");
 
         // Also check reverse: source is the node, target is the test
-        const outEdges = sqliteReader.getEdgesBySource(qualifiedName);
+        const outEdges = await sqliteReader.getEdgesBySource(qualifiedName);
         const outTestEdges = outEdges.filter((e) => e.kind === "TESTED_BY");
 
         const allTestQualifiedNames = new Set([
@@ -290,7 +293,7 @@ function registerCommands(
         }> = [];
 
         for (const tqn of allTestQualifiedNames) {
-          const testNode = sqliteReader.getNode(tqn);
+          const testNode = await sqliteReader.getNode(tqn);
           items.push({
             label: testNode?.name ?? tqn,
             description: testNode?.filePath ?? "",
@@ -359,9 +362,9 @@ function registerCommands(
       if (!qdef) { return; }
 
       // Try exact match, then search
-      let node = sqliteReader.getNode(target);
+      let node = await sqliteReader.getNode(target);
       if (!node) {
-        const matches = sqliteReader.searchNodes(target, 5);
+        const matches = await sqliteReader.searchNodes(target, 5);
         if (matches.length === 1) {
           node = matches[0];
         } else if (matches.length > 1) {
@@ -384,8 +387,8 @@ function registerCommands(
       }
 
       const edges = qdef.direction === "incoming"
-        ? sqliteReader.getEdgesByTarget(node.qualifiedName)
-        : sqliteReader.getEdgesBySource(node.qualifiedName);
+        ? await sqliteReader.getEdgesByTarget(node.qualifiedName)
+        : await sqliteReader.getEdgesBySource(node.qualifiedName);
 
       const filtered = edges.filter(e => e.kind === qdef.edgeKind);
 
@@ -396,16 +399,16 @@ function registerCommands(
         return;
       }
 
-      const items = filtered.map(e => {
+      const items = await Promise.all(filtered.map(async e => {
         const relatedQn = qdef.direction === "incoming" ? e.sourceQualified : e.targetQualified;
-        const relatedNode = sqliteReader!.getNode(relatedQn);
+        const relatedNode = await sqliteReader!.getNode(relatedQn);
         return {
           label: relatedNode?.name ?? relatedQn,
           description: relatedNode ? `${relatedNode.kind} · ${relatedNode.filePath}` : "",
           detail: `Line ${relatedNode?.lineStart ?? e.line}`,
           node: relatedNode,
         };
-      });
+      }));
 
       const selected = await vscode.window.showQuickPick(items, {
         placeHolder: `${pattern.label}: ${node.name} (${filtered.length} results)`,
@@ -437,7 +440,7 @@ function registerCommands(
         }
         if (!qualifiedName) { return; }
 
-        const edges = sqliteReader.getEdgesBySource(qualifiedName);
+        const edges = await sqliteReader.getEdgesBySource(qualifiedName);
         const calleeEdges = edges.filter(e => e.kind === "CALLS");
 
         if (calleeEdges.length === 0) {
@@ -447,15 +450,15 @@ function registerCommands(
           return;
         }
 
-        const items = calleeEdges.map(e => {
-          const calleeNode = sqliteReader!.getNode(e.targetQualified);
+        const items = await Promise.all(calleeEdges.map(async e => {
+          const calleeNode = await sqliteReader!.getNode(e.targetQualified);
           return {
             label: calleeNode?.name ?? e.targetQualified,
             description: calleeNode?.filePath ?? e.filePath,
             detail: `Line ${calleeNode?.lineStart ?? e.line}`,
             node: calleeNode,
           };
-        });
+        }));
 
         const selected = await vscode.window.showQuickPick(items, {
           placeHolder: `Callees of ${qualifiedName}`,
@@ -493,7 +496,7 @@ function registerCommands(
           return;
         }
 
-        const results = sqliteReader.getNodesBySize(minLines, undefined, undefined, 50);
+        const results = await sqliteReader.getNodesBySize(minLines, undefined, undefined, 50);
 
         if (results.length === 0) {
           vscode.window.showInformationMessage(
@@ -604,7 +607,7 @@ function registerCommands(
         return;
       }
 
-      const results = sqliteReader.searchNodes(query);
+      const results = await sqliteReader.searchNodes(query);
 
       if (results.length === 0) {
         vscode.window.showInformationMessage(
@@ -686,7 +689,7 @@ function registerCommands(
             }
 
             const absFiles = changedFiles.map(f => path.join(workspaceRoot, f));
-            const impact = sqliteReader!.getImpactRadius(absFiles);
+            const impact = await sqliteReader!.getImpactRadius(absFiles);
 
             // --- Generate review guidance ---
             const guidance: string[] = [];
@@ -698,10 +701,10 @@ function registerCommands(
             const untestedFns: string[] = [];
             for (const node of impact.changedNodes) {
               if (node.kind !== "Function" || node.isTest) { continue; }
-              const edges = sqliteReader!.getEdgesByTarget(node.qualifiedName);
+              const edges = await sqliteReader!.getEdgesByTarget(node.qualifiedName);
               const hasCoverage = edges.some(e => e.kind === "TESTED_BY");
               if (!hasCoverage) {
-                const out = sqliteReader!.getEdgesBySource(node.qualifiedName);
+                const out = await sqliteReader!.getEdgesBySource(node.qualifiedName);
                 if (!out.some(e => e.kind === "TESTED_BY")) {
                   untestedFns.push(node.name);
                 }
@@ -772,76 +775,78 @@ function registerCommands(
   );
 }
 
-/**
- * Reinitialize the reader and tree providers after a graph rebuild.
- */
-async function reinitialize(
-  context: vscode.ExtensionContext
-): Promise<void> {
-  const workspaceRoot = getWorkspaceRoot();
-  if (!workspaceRoot) {
-    return;
-  }
-
-  const dbPath = findGraphDb(workspaceRoot);
-  if (!dbPath) {
-    return;
-  }
-
-  sqliteReader?.close();
-  sqliteReader = new SqliteReader(dbPath);
-
-  // Refresh tree views
-  await vscode.commands.executeCommand(
-    "codeReviewGraph.codeGraph.refresh"
-  );
-}
-
-/**
- * Set up a FileSystemWatcher to detect changes to the graph database.
- */
-function watchGraphDb(context: vscode.ExtensionContext): void {
-  const watcher = vscode.workspace.createFileSystemWatcher(
-    "**/.code-review-graph/graph.db"
+/** Reconcile replacements serially; SQLite reads commits from the live WAL between refreshes. */
+function registerGraphViews(context: vscode.ExtensionContext, root: string): void {
+  const code = new CodeGraphTreeProvider(() => sqliteReader, root);
+  const stats = new StatsTreeProvider(() => sqliteReader);
+  const status = new StatusBar();
+  scmDecorationProvider = new ScmDecorationProvider();
+  context.subscriptions.push(
+    vscode.window.registerTreeDataProvider("codeReviewGraph.codeGraph", code),
+    vscode.window.registerTreeDataProvider("codeReviewGraph.blastRadius", new BlastRadiusTreeProvider()),
+    vscode.window.registerTreeDataProvider("codeReviewGraph.stats", stats),
+    vscode.window.registerFileDecorationProvider(scmDecorationProvider),
+    status,
   );
 
-  const dbPathRef = { current: "" };
-  const workspaceRoot = getWorkspaceRoot();
-  if (workspaceRoot) {
-    const dbPath = findGraphDb(workspaceRoot);
-    if (dbPath) {
-      dbPathRef.current = dbPath;
-    }
-  }
-
-  watcher.onDidChange(() => {
-    // Close and reopen to pick up external writes
-    if (sqliteReader && dbPathRef.current) {
-      sqliteReader.close();
-      sqliteReader = new SqliteReader(dbPathRef.current);
-      vscode.commands.executeCommand("codeReviewGraph.codeGraph.refresh");
-    }
-  });
-
-  watcher.onDidCreate(async () => {
-    const wsRoot = getWorkspaceRoot();
-    if (wsRoot && !sqliteReader) {
-      const dbPath = findGraphDb(wsRoot);
-      if (dbPath) {
-        dbPathRef.current = dbPath;
-        sqliteReader = new SqliteReader(dbPath);
-        vscode.commands.executeCommand("codeReviewGraph.codeGraph.refresh");
+  let identity: string | undefined;
+  let warning: string | undefined;
+  async function refresh(): Promise<void> {
+    if (shuttingDown) { return; }
+    const path = findGraphDb(root);
+    const file = path && await fs.promises.stat(path, { bigint: true }).catch(() => undefined);
+    const next = file ? `${path}:${file.dev}:${file.ino}` : undefined;
+    try {
+      if (identity !== next || !sqliteReader) {
+        const previous = sqliteReader;
+        sqliteReader = undefined;
+        identity = undefined;
+        await previous?.close();
+        if (path && file) {
+          sqliteReader = await SqliteReader.create(path, vscode.env.appRoot);
+          identity = next;
+        }
+      }
+      if (sqliteReader) {
+        const incompatible = await sqliteReader.checkSchemaCompatibility();
+        if (incompatible) { throw new Error(incompatible); }
+      }
+      await status.update(sqliteReader);
+      warning = undefined;
+    } catch (error) {
+      const previous = sqliteReader;
+      identity = undefined;
+      sqliteReader = undefined;
+      await previous?.close();
+      await status.update(undefined);
+      const message = error instanceof Error ? error.message : String(error);
+      if (warning !== message) {
+        warning = message;
+        void vscode.window.showWarningMessage(`Code Graph: ${message}`, "Rebuild Graph").then(choice => {
+          if (choice) { return vscode.commands.executeCommand("codeReviewGraph.buildGraph"); }
+        });
       }
     }
-  });
-
-  watcher.onDidDelete(() => {
-    sqliteReader?.close();
-    sqliteReader = undefined;
-    dbPathRef.current = "";
-  });
-
-  context.subscriptions.push(watcher);
+    code.refresh();
+    stats.refresh();
+    status.show();
+  }
+  refreshGraph = () => {
+    pendingRefresh = pendingRefresh.then(refresh, refresh);
+    return pendingRefresh;
+  };
+  context.subscriptions.push(vscode.commands.registerCommand("codeReviewGraph.codeGraph.refresh", refreshGraph));
+  const watcher = vscode.workspace.createFileSystemWatcher(new vscode.RelativePattern(root,
+    "{.code-review-graph/graph.db,.code-review-graph/graph.db-wal,.code-review-graph.db,.code-review-graph.db-wal}"));
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const changed = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => void refreshGraph(), 200);
+  };
+  watcher.onDidCreate(changed);
+  watcher.onDidChange(changed);
+  watcher.onDidDelete(changed);
+  context.subscriptions.push(watcher, { dispose: () => clearTimeout(timer) });
 }
 
 /**
@@ -893,67 +898,15 @@ export async function activate(
 
   // Register walkthrough commands
   registerWalkthroughCommands(context, cli, installer);
+  registerCommands(context, cli);
+  shuttingDown = false;
 
   const workspaceRoot = getWorkspaceRoot();
 
   if (workspaceRoot) {
-    const dbPath = findGraphDb(workspaceRoot);
-
-    if (dbPath) {
-      // Graph database found - initialize
-      sqliteReader = new SqliteReader(dbPath);
-
-      // Schema compatibility check
-      const schemaWarning = sqliteReader.checkSchemaCompatibility();
-      if (schemaWarning) {
-        const choice = await vscode.window.showWarningMessage(
-          `Code Graph: ${schemaWarning}`,
-          "Rebuild Graph",
-          "Dismiss"
-        );
-        if (choice === "Rebuild Graph") {
-          await vscode.commands.executeCommand("codeReviewGraph.buildGraph");
-        }
-      }
-
-      // Register tree view providers
-      const codeGraphProvider = new CodeGraphTreeProvider(
-        sqliteReader,
-        workspaceRoot
-      );
-      const blastRadiusProvider = new BlastRadiusTreeProvider();
-      const statsProvider = new StatsTreeProvider(sqliteReader);
-
-      context.subscriptions.push(
-        vscode.window.registerTreeDataProvider(
-          "codeReviewGraph.codeGraph",
-          codeGraphProvider
-        ),
-        vscode.window.registerTreeDataProvider(
-          "codeReviewGraph.blastRadius",
-          blastRadiusProvider
-        ),
-        vscode.window.registerTreeDataProvider(
-          "codeReviewGraph.stats",
-          statsProvider
-        )
-      );
-
-      // Create status bar
-      const statusBar = new StatusBar();
-      statusBar.update(sqliteReader);
-      statusBar.show();
-      context.subscriptions.push(statusBar);
-
-      // Register SCM file decoration provider
-      scmDecorationProvider = new ScmDecorationProvider();
-      context.subscriptions.push(
-        vscode.window.registerFileDecorationProvider(scmDecorationProvider)
-      );
-    } else {
-      // No graph database found - show welcome
-      showWelcomeIfNeeded(context);
-    }
+    registerGraphViews(context, workspaceRoot);
+    if (!findGraphDb(workspaceRoot)) { void showWelcomeIfNeeded(context); }
+    await refreshGraph();
   }
 
   // Register revealInTree command for bidirectional graph→tree sync
@@ -970,12 +923,6 @@ export async function activate(
     )
   );
 
-  // Register commands (always, even without a database)
-  registerCommands(context, cli);
-
-  // Watch for graph.db changes
-  watchGraphDb(context);
-
   // Set up auto-update on save
   setupAutoUpdate(context, cli);
 }
@@ -983,12 +930,14 @@ export async function activate(
 /**
  * Extension deactivation cleanup.
  */
-export function deactivate(): void {
+export async function deactivate(): Promise<void> {
+  shuttingDown = true;
   if (autoUpdateTimer) {
     clearTimeout(autoUpdateTimer);
     autoUpdateTimer = undefined;
   }
 
-  sqliteReader?.close();
+  await pendingRefresh;
+  await sqliteReader?.close();
   sqliteReader = undefined;
 }

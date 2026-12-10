@@ -222,10 +222,8 @@ impl<'a> CallEvidence<'a> {
             if let Some(path) = self.module(name) {
                 return json!({"receiver_binding":"module","receiver_module":bound.map(|(f,_)|self.root.join(f).to_string_lossy().into_owned()).unwrap_or(path)});
             }
-            if self.imports.contains_key(name.as_str())
-                || self.facts.python.definitions.contains_key(name)
-            {
-                return class(name);
+            if let Some(binding) = self.constructor(name) {
+                return binding;
             }
         }
         json!({"receiver_binding":"unknown"})

@@ -7,9 +7,9 @@ import { SqliteReader, GraphNode } from '../backend/sqlite';
  * Returns `undefined` when there is no active editor or no node spans the
  * cursor line in the graph database.
  */
-export function resolveNodeAtCursor(
+export async function resolveNodeAtCursor(
     reader: SqliteReader,
-): GraphNode | undefined {
+): Promise<GraphNode | undefined> {
     const editor = vscode.window.activeTextEditor;
     if (!editor) {
         return undefined;
@@ -18,7 +18,7 @@ export function resolveNodeAtCursor(
     const filePath = editor.document.uri.fsPath;
     const line = editor.selection.active.line + 1; // VS Code is 0-based, SQLite data is 1-based
 
-    return reader.getNodeAtCursor(filePath, line);
+    return await reader.getNodeAtCursor(filePath, line);
 }
 
 /**

@@ -93,6 +93,7 @@ impl Frame {
 
 struct Reader<'s> {
     source: &'s str,
+    test_file: bool,
     facts: ParsedFile,
     frames: Vec<Frame>,
     fields: HashMap<(String, String), Option<PythonType>>,
@@ -123,7 +124,7 @@ impl Reader<'_> {
                 &params,
                 &returns,
                 &modifiers,
-                kind == "Test",
+                self.test_file || kind == "Test",
             ))
             .unwrap();
             let ascii: String = payload
@@ -561,9 +562,10 @@ impl Reader<'_> {
     }
 }
 
-pub(super) fn extract(root: Node<'_>, source: &str) -> ParsedFile {
+pub(super) fn extract(root: Node<'_>, source: &str, test_file: bool) -> ParsedFile {
     let mut reader = Reader {
         source,
+        test_file,
         facts: ParsedFile::default(),
         frames: vec![Frame::default()],
         fields: HashMap::new(),

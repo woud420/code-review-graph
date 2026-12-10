@@ -61,7 +61,7 @@ export class ScmDecorationProvider
     // 2. Compute impact radius
     const config = vscode.workspace.getConfiguration('codeReviewGraph');
     const depth = config.get<number>('blastRadiusDepth', 2);
-    const impact = reader.getImpactRadius(changedAbsolute, depth);
+    const impact = await reader.getImpactRadius(changedAbsolute, depth);
 
     // 3. Classify files
     this.changedFiles = new Set(changedAbsolute);
@@ -76,7 +76,7 @@ export class ScmDecorationProvider
     this.untestedFiles = new Set<string>();
 
     for (const filePath of this.changedFiles) {
-      const nodes = reader.getNodesByFile(filePath);
+      const nodes = await reader.getNodesByFile(filePath);
       const functions = nodes.filter(
         (n) => n.kind === 'Function' && !n.isTest,
       );
@@ -86,11 +86,11 @@ export class ScmDecorationProvider
 
       let allTested = true;
       for (const fn of functions) {
-        const edges = reader.getEdgesByTarget(fn.qualifiedName);
+        const edges = await reader.getEdgesByTarget(fn.qualifiedName);
         const hasTest = edges.some((e) => e.kind === 'TESTED_BY');
         if (!hasTest) {
           // Also check outgoing TESTED_BY (reverse direction)
-          const outEdges = reader.getEdgesBySource(fn.qualifiedName);
+          const outEdges = await reader.getEdgesBySource(fn.qualifiedName);
           const hasOutTest = outEdges.some((e) => e.kind === 'TESTED_BY');
           if (!hasOutTest) {
             allTested = false;

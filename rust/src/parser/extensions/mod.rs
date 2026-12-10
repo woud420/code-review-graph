@@ -76,7 +76,12 @@ pub(crate) fn language(ext: &str) -> Option<&'static str> {
     })
 }
 
-pub(super) fn parse(language: &str, path: &Path, source: &str) -> Result<ParsedFile> {
+pub(super) fn parse(
+    language: &str,
+    path: &Path,
+    source: &str,
+    root: Option<&Path>,
+) -> Result<ParsedFile> {
     if language == "robot" {
         return Ok(robot::parse(source));
     }
@@ -93,7 +98,11 @@ pub(super) fn parse(language: &str, path: &Path, source: &str) -> Result<ParsedF
         return web::Page::read(language, source)?.extract();
     }
     if language == "notebook" {
-        return notebook::parse(path, source);
+        return notebook::parse(
+            path,
+            source,
+            crate::model::test_file(&path.to_string_lossy(), root.and_then(Path::to_str)),
+        );
     }
     if language == "rescript" {
         return Ok(rescript::parse(path, source));

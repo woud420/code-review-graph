@@ -7,8 +7,8 @@ mod evidence;
 pub mod forget;
 mod hcl;
 mod imports;
-mod notebook;
 pub mod postprocess;
+mod python_imports;
 mod source;
 mod yaml;
 
@@ -64,7 +64,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "12" } else { "11" };
+const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "14" } else { "13" };
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -294,9 +294,9 @@ pub fn index_sources(
             }
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
-                Some("1" | "2" | "3" | "4" | "5" | "7" | "9") => upgrade = true,
-                Some("6" | "8" | "10" | "11") if cfg!(crg_full_grammars) => upgrade = true,
-                Some("6" | "8" | "10" | "12") if !cfg!(crg_full_grammars) => anyhow::bail!(
+                Some("1" | "2" | "3" | "4" | "5" | "7" | "9" | "11") => upgrade = true,
+                Some("6" | "8" | "10" | "12" | "13") if cfg!(crg_full_grammars) => upgrade = true,
+                Some("6" | "8" | "10" | "12" | "14") if !cfg!(crg_full_grammars) => anyhow::bail!(
                     "this graph requires the full grammar pack; use a release build to update it"
                 ),
                 Some(INDEX_VERSION) => {}
@@ -615,6 +615,15 @@ pub fn index_sources(
         Sources::Build { enrich, .. } => enrich,
         _ => None,
     };
+    let python_changed = changed_files
+        .iter()
+        .chain(&dependent_files)
+        .any(|path| path.ends_with(".py"));
+    let python_resolution = if full || (changed && python_changed) {
+        Some(python_imports::resolve(&tx)?)
+    } else {
+        None
+    };
     let reparsed_python = changed_files
         .iter()
         .chain(&dependent_files)
@@ -645,6 +654,7 @@ pub fn index_sources(
         postprocess::Report::default()
     };
     postprocess.hcl = hcl_counts;
+    postprocess.python = python_resolution;
     postprocess.scoped_calls_resolved +=
         usize::try_from(parsed_scoped_calls)? + scoped_calls_resolved;
     // The watcher refreshes derived rows outside the explicit build lifecycle.
@@ -841,6 +851,7 @@ fn replace_edges(tx: &Transaction) -> Result<()> {
                          ELSE json_set(json_remove(e.extra,'$.bare_call_target'),'$.bare_tested_by_source',json_extract(e.extra,'$.bare_call_target')) END
                     FROM imported e
                 JOIN nodes n ON n.qualified_name=e.source WHERE e.kind='CALLS' AND n.kind='Test' AND (n.language NOT IN ('rescript','vbnet') OR EXISTS(SELECT 1 FROM nodes f WHERE f.qualified_name=e.path AND f.is_test))
+                ORDER BY e.rowid
                 ON CONFLICT DO UPDATE SET occurrences=occurrences+excluded.occurrences;
             INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at)
                 SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec') FROM imported ORDER BY rowid")?;
@@ -983,15 +994,6 @@ impl Writer<'_> {
         }
         for path in old.keys() {
             tx.execute("DELETE FROM edges WHERE kind='IMPORTS_FROM' AND target_qualified=? AND json_extract(extra,'$.robot_setting')='resource'", [path])?;
-        }
-        if full
-            || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM original_changes WHERE file GLOB '*.py')",
-                [],
-                |r| r.get::<_, bool>(0),
-            )?
-        {
-            notebook::resolve_imports(tx, self.root, self.paths)?;
         }
         Ok((
             if full { files.len() } else { affected.len() },
@@ -1358,9 +1360,9 @@ impl Writer<'_> {
                     .map(|p| root.join(p).to_string_lossy().into_owned())
             }
             .unwrap_or_else(|| module.clone());
-            let (target, extra) = source
+            let extra = source
                 .import_details
-                .resolve(root, relative, module, target, *line, paths);
+                .extra(root, relative, module, &target, *line, paths);
             import_edge(tx, path, &target, *line, &extra, occurrences)?;
         }
         for (kind, from, to, line) in
@@ -1369,10 +1371,10 @@ impl Writer<'_> {
                 .rows(root, relative, facts, paths, cargo.as_ref())
         {
             if kind == "IMPORTS_FROM" {
-                let (target, extra) = source
+                let extra = source
                     .import_details
-                    .resolve(root, relative, "", to, line, paths);
-                import_edge(tx, &from, &target, line, &extra, 1)?;
+                    .extra(root, relative, "", &to, line, paths);
+                import_edge(tx, &from, &to, line, &extra, 1)?;
             } else {
                 edge(tx, kind, &from, &to, path, line, None)?;
             }
@@ -1390,8 +1392,9 @@ impl Writer<'_> {
                 .or_else(|| source.extra_edges.rust_imported_call(raw, cargo.as_ref()))
         };
         let mut resolved = BTreeSet::new();
+        // Brief reviews expose the first callers and tests in parser order.
         let mut stmt = staging.prepare_cached(
-            "SELECT source,raw_target,line,target_file,target,occurrences,property_read FROM call_sites WHERE source_file=?",
+            "SELECT source,raw_target,line,target_file,target,occurrences,property_read FROM call_sites WHERE source_file=? ORDER BY rowid",
         )?;
         let mut rows = stmt.query([relative])?;
         while let Some(row) = rows.next()? {

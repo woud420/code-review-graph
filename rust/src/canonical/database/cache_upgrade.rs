@@ -44,9 +44,17 @@ fn upgrade_restores_csharp_call_sites_collapsed_by_the_previous_index() -> Resul
 
 #[test]
 fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Result<()> {
-    let mut versions = vec![("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6), ("5", 7)];
+    let mut versions = vec![
+        ("1", 1),
+        ("1", 2),
+        ("2", 3),
+        ("3", 4),
+        ("4", 6),
+        ("5", 7),
+        ("11", 9),
+    ];
     if cfg!(crg_full_grammars) {
-        versions.push(("6", 8));
+        versions.extend([("6", 8), ("12", 10)]);
     }
     for (index_version, legacy_cache) in versions {
         let temp = tempfile::tempdir()?;
@@ -68,7 +76,7 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         private.execute("DELETE FROM calls", [])?;
         if legacy_cache == 1 {
             private.execute("DROP TABLE call_sites", [])?;
-        } else {
+        } else if legacy_cache < 9 {
             private.execute("ALTER TABLE call_sites DROP COLUMN property_read", [])?;
             private.execute("ALTER TABLE call_sites DROP COLUMN occurrences", [])?;
         }
@@ -133,26 +141,26 @@ fn compact_build_preserves_a_legacy_full_index() -> Result<()> {
     let canonical = Connection::open(&db)?;
     let cache = db.with_extension("rust-cache");
     let private = Connection::open(&cache)?;
-    canonical.execute(
-        "UPDATE metadata SET value='6' WHERE key='rust_index_version'",
-        [],
-    )?;
-    private.execute("ALTER TABLE call_sites DROP COLUMN property_read", [])?;
-    private.execute("ALTER TABLE call_sites DROP COLUMN occurrences", [])?;
-    private.pragma_update(None, "user_version", 8)?;
-    let Err(error) = index(&root, &db, false, Level::Full, false) else {
-        panic!("a compact build must reject a full index");
-    };
-    assert!(error.to_string().contains("requires the full grammar pack"));
-    assert!(Graph::open(&cache).is_err());
-    assert_eq!(
-        private.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        8
-    );
-    assert_eq!(
-        crate::canonical::metadata(&canonical, "rust_index_version")?.as_deref(),
-        Some("6")
-    );
+    for (public_version, private_version) in [("6", 8), ("12", 10)] {
+        canonical.execute(
+            "UPDATE metadata SET value=? WHERE key='rust_index_version'",
+            [public_version],
+        )?;
+        private.pragma_update(None, "user_version", private_version)?;
+        let Err(error) = index(&root, &db, false, Level::Full, false) else {
+            panic!("a compact build must reject a full index");
+        };
+        assert!(error.to_string().contains("requires the full grammar pack"));
+        assert!(Graph::open(&cache).is_err());
+        assert_eq!(
+            private.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            private_version
+        );
+        assert_eq!(
+            crate::canonical::metadata(&canonical, "rust_index_version")?.as_deref(),
+            Some(public_version)
+        );
+    }
     Ok(())
 }
 
@@ -170,7 +178,11 @@ fn proof_index_recovers_old_parser_facts_on_incremental_update() -> Result<()> {
     let old = Connection::open(&db)?;
     old.execute("DELETE FROM calls", [])?;
     old.execute("UPDATE files SET facts='{}'", [])?;
-    old.pragma_update(None, "user_version", 4)?;
+    old.pragma_update(
+        None,
+        "user_version",
+        if cfg!(crg_full_grammars) { 10 } else { 9 },
+    )?;
     assert!(graph.callees("example.py::outer")?.is_empty());
     assert_eq!(graph.sync(&root, false)?.files_parsed, 1);
     assert_eq!(graph.callees("example.py::outer")?[0].name, "target");

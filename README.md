@@ -68,7 +68,7 @@ AI coding tools often re-read large parts of a codebase to review a change. `cod
 
 ## Quick Start
 
-Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS release binaries include the 173 custom grammars from the pinned language pack. [Build cache and offline installation](rust/README.md).
+Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS archives include the 173 custom grammars from the pinned language pack. For local model inference, download the archive whose name ends in `-local-embeddings` from the fork’s Rust workflow. [Build cache and offline installation](rust/README.md).
 
 ```bash
 cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon

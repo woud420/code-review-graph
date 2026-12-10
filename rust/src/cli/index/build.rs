@@ -29,12 +29,7 @@ fn full_resolvers(
             |r| r.get::<_, i64>(0),
         )
     };
-    let imports = |result: &str| {
-        db.query_row("SELECT count(*) FROM edges WHERE kind='IMPORTS_FROM' AND json_extract(extra,'$.import_resolution')=?", [result],|r|r.get::<_,i64>(0))
-    };
-    let resolved = imports("repository_suffix")?;
-    let ambiguous = imports("ambiguous")?;
-    report["python_resolution"] = json!({"files_indexed":files("python")?,"imports_updated":resolved+ambiguous+imports("unresolved")?,"imports_resolved":resolved,"imports_ambiguous":ambiguous});
+    report["python_resolution"] = json!(post.python);
     report["rescript_resolution"] = json!(post.rescript);
     report["spring_resolution"] = json!(post.spring);
     report["aop_resolution"] =

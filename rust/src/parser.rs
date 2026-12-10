@@ -96,20 +96,24 @@ pub(crate) fn decode<'a>(path: &Path, bytes: &'a [u8]) -> Result<std::borrow::Co
 }
 
 pub fn parse_file(path: &Path, source: &str) -> Result<ParsedFile> {
+    parse_file_in_repo(path, source, None)
+}
+
+pub fn parse_file_in_repo(path: &Path, source: &str, root: Option<&Path>) -> Result<ParsedFile> {
     let normalized = normalized_path(path);
     let path = normalized.as_ref();
     if extensions::blade::matches(path) {
-        return extensions::parse("blade", path, source);
+        return extensions::parse("blade", path, source, root);
     }
     if let Some(language) = path
         .extension()
         .and_then(|ext| ext.to_str())
         .and_then(extensions::language)
     {
-        return extensions::parse(language, path, source);
+        return extensions::parse(language, path, source, root);
     }
     if extensions::notebook::export(path, source) {
-        return extensions::parse("notebook", path, source);
+        return extensions::parse("notebook", path, source, root);
     }
     let grammar = match path.extension().and_then(|ext| ext.to_str()) {
         Some("rb") => return ruby::parse(path, source),
@@ -166,7 +170,9 @@ pub fn parse_file(path: &Path, source: &str) -> Result<ParsedFile> {
         return Ok(crate::parser::go::extract(path, tree.root_node(), source));
     }
     if path.extension().is_some_and(|e| e == "py") {
-        return Ok(python::extract(tree.root_node(), source));
+        let test_file =
+            crate::model::test_file(&path.to_string_lossy(), root.and_then(Path::to_str));
+        return Ok(python::extract(tree.root_node(), source, test_file));
     }
     Ok(rust::extract(tree.root_node(), source, path))
 }

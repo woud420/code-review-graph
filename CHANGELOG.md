@@ -4,6 +4,10 @@
 
 ### Added
 
+- The fork builds macOS ARM64 and Linux x86-64 archives with the optional
+  native local-embedding provider. Each archive includes the CLI, daemon,
+  renderer and full grammar pack.
+
 - `install` keeps a record of the files it writes inside the repository, in
   `.code-review-graph/install-manifest.json`, even when `--data-dir` or
   `CRG_DATA_DIR` keeps the graph somewhere else. Each install adds to it and
@@ -34,6 +38,15 @@
   `install` again for the new text.
 
 ### Fixed
+
+- The native review context uses the upstream MCP defaults and truncation
+  limits. Caller and test examples retain source order within each file.
+  Existing native indexes pick up the fixes on their next successful write.
+- Incremental build reports count the Python imports actually resolved during
+  that update. The index preserves the identities of repeated Python helpers
+  in test files and leaves fixture receivers unresolved when their type is unknown.
+- The packaged VS Code extension reads the live SQLite graph using the
+  editor's SQLite runtime, including writes still in the WAL.
 
 - The native MCP build summary now counts scoped calls resolved during that
   build. An incremental edit can resolve one call while the graph retains

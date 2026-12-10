@@ -139,7 +139,12 @@ pub(super) fn run(
                 .ok()
                 .filter(|(ok, _)| *ok)
                 .and_then(|(_, bytes)| {
-                    code_review_graph_rs::parse_file(&path, &String::from_utf8_lossy(&bytes)).ok()
+                    code_review_graph_rs::parse_file_in_repo(
+                        &path,
+                        &String::from_utf8_lossy(&bytes),
+                        Some(root),
+                    )
+                    .ok()
                 });
             let Some(old) = old else {
                 unread += 1;

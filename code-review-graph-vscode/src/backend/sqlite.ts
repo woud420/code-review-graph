@@ -1,40 +1,5 @@
-/**
- * Read-only SQLite reader for the code-review-graph database.
- *
- * Opens the database created by the Python backend and provides typed
- * query methods.  All writes are performed by the Python side; this
- * module never mutates the database.
- *
- * Uses `better-sqlite3` with prepared statements for performance.
- */
-
-import type BetterSqlite3 from 'better-sqlite3';
-
-type DatabaseType = BetterSqlite3.Database;
-
-// Load better-sqlite3 with graceful error handling for ABI mismatches.
-// On WSL or mismatched Node.js versions, the native module may fail to load.
-// better-sqlite3 uses `export =` so we import the value via require() and
-// type it as the DatabaseConstructor.
-let Database: typeof import('better-sqlite3');
-try {
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
-  Database = require('better-sqlite3');
-} catch (err: unknown) {
-  const msg = err instanceof Error ? err.message : String(err);
-  const isAbiMismatch = msg.includes('NODE_MODULE_VERSION')
-    || msg.includes('was compiled against')
-    || msg.includes('not a valid Win32');
-  if (isAbiMismatch) {
-    console.error(
-      '[code-review-graph] better-sqlite3 ABI mismatch. '
-      + 'Your VS Code uses a different Node.js version than the one '
-      + 'this extension was built for. '
-      + 'Try: cd ~/.vscode/extensions/code-review-graph-* && npm rebuild better-sqlite3'
-    );
-  }
-  throw err;
-}
+/** Read-only access to the graph database shared with the CLI. */
+import { openReadonly, ReadonlyDatabase } from './database';
 
 // ---------------------------------------------------------------------------
 // Interfaces
@@ -96,7 +61,7 @@ export interface ImpactRadius {
 }
 
 // ---------------------------------------------------------------------------
-// Raw row types returned by better-sqlite3
+// Raw SQLite row types
 // ---------------------------------------------------------------------------
 
 interface NodeRow {
@@ -158,17 +123,16 @@ const MAX_OPEN_RETRIES = 3;
 const RETRY_BACKOFF_MS = 100;
 
 export class SqliteReader {
-  private db: DatabaseType | null = null;
+  private constructor(private db: ReadonlyDatabase | null) {}
 
   /**
    * Create a SqliteReader with retry logic that does not block the event loop.
-   * Prefer this over the constructor when calling from async code.
    */
-  static async create(dbPath: string): Promise<SqliteReader> {
+  static async create(dbPath: string, appRoot?: string): Promise<SqliteReader> {
     let lastError: unknown;
     for (let attempt = 0; attempt < MAX_OPEN_RETRIES; attempt++) {
       try {
-        return new SqliteReader(dbPath);
+        return new SqliteReader(await openReadonly(dbPath, appRoot));
       } catch (err) {
         lastError = err;
         if (attempt < MAX_OPEN_RETRIES - 1) {
@@ -181,22 +145,15 @@ export class SqliteReader {
     throw lastError;
   }
 
-  constructor(dbPath: string) {
-    // The Python side sets WAL mode. A read-only open cannot change the
-    // journal mode, and trying fails with SQLITE_READONLY.
-    this.db = new Database(dbPath, { readonly: true });
-    this.db.pragma('busy_timeout = 5000');
-  }
-
   /**
    * Check if the database schema is compatible with this extension version.
    * Returns a warning message if incompatible, or undefined if OK.
    */
-  checkSchemaCompatibility(): string | undefined {
+  async checkSchemaCompatibility(): Promise<string | undefined> {
     if (!this.db) { return 'Database is not open'; }
     try {
       // Check that required tables exist
-      const tables = this.db
+      const tables = await this.db
         .prepare("SELECT name FROM sqlite_master WHERE type='table'")
         .all() as Array<{ name: string }>;
       const tableNames = new Set(tables.map((t) => t.name));
@@ -207,12 +164,12 @@ export class SqliteReader {
 
       // Check for schema_version in metadata if it exists
       if (tableNames.has('metadata')) {
-        const row = this.db
+        const row = await this.db
           .prepare("SELECT value FROM metadata WHERE key = 'schema_version'")
           .get() as { value: string } | undefined;
         if (row) {
           const version = parseInt(row.value, 10);
-          // Must match LATEST_VERSION in code_review_graph/migrations.py
+          // Must match the graph schema version supported by the CLI
           const SUPPORTED_SCHEMA_VERSION = 15;
           if (!isNaN(version) && version > SUPPORTED_SCHEMA_VERSION) {
             return `Database was created with a newer version (schema v${version}). Update the extension.`;
@@ -227,18 +184,17 @@ export class SqliteReader {
   }
 
   /** Close the database connection. Safe to call multiple times. */
-  close(): void {
-    if (this.db) {
-      this.db.close();
-      this.db = null;
-    }
+  async close(): Promise<void> {
+    const db = this.db;
+    this.db = null;
+    await db?.close();
   }
 
   /** Returns true if the database is open and contains the nodes table. */
-  isValid(): boolean {
+  async isValid(): Promise<boolean> {
     if (!this.db) { return false; }
     try {
-      const row = this.db
+      const row = await this.db
         .prepare(
           "SELECT name FROM sqlite_master WHERE type='table' AND name='nodes'"
         )
@@ -254,8 +210,8 @@ export class SqliteReader {
   // -----------------------------------------------------------------------
 
   /** All file paths (kind='File'), ordered by file_path. */
-  getAllFiles(): string[] {
-    const rows = this._db()
+  async getAllFiles(): Promise<string[]> {
+    const rows = await this._db()
       .prepare(
         "SELECT DISTINCT file_path FROM nodes WHERE kind = 'File' ORDER BY file_path"
       )
@@ -264,8 +220,8 @@ export class SqliteReader {
   }
 
   /** All nodes in a file, ordered by line_start. */
-  getNodesByFile(filePath: string): GraphNode[] {
-    const rows = this._db()
+  async getNodesByFile(filePath: string): Promise<GraphNode[]> {
+    const rows = await this._db()
       .prepare(
         'SELECT * FROM nodes WHERE file_path = ? ORDER BY line_start'
       )
@@ -274,8 +230,8 @@ export class SqliteReader {
   }
 
   /** Single node lookup by qualified_name. */
-  getNode(qualifiedName: string): GraphNode | undefined {
-    const row = this._db()
+  async getNode(qualifiedName: string): Promise<GraphNode | undefined> {
+    const row = await this._db()
       .prepare('SELECT * FROM nodes WHERE qualified_name = ?')
       .get(qualifiedName) as NodeRow | undefined;
     return row ? this._rowToNode(row) : undefined;
@@ -287,8 +243,8 @@ export class SqliteReader {
    * Returns the node whose line range contains `line` with the smallest
    * span (i.e. the most specific / innermost enclosing node).
    */
-  getNodeAtCursor(filePath: string, line: number): GraphNode | undefined {
-    const row = this._db()
+  async getNodeAtCursor(filePath: string, line: number): Promise<GraphNode | undefined> {
+    const row = await this._db()
       .prepare(
         `SELECT * FROM nodes
          WHERE file_path = ? AND line_start <= ? AND line_end >= ?
@@ -300,9 +256,9 @@ export class SqliteReader {
   }
 
   /** LIKE search on name and qualified_name. */
-  searchNodes(query: string, limit: number = 20): GraphNode[] {
+  async searchNodes(query: string, limit: number = 20): Promise<GraphNode[]> {
     const pattern = `%${query}%`;
-    const rows = this._db()
+    const rows = await this._db()
       .prepare(
         'SELECT * FROM nodes WHERE name LIKE ? OR qualified_name LIKE ? LIMIT ?'
       )
@@ -315,16 +271,16 @@ export class SqliteReader {
   // -----------------------------------------------------------------------
 
   /** Outgoing edges from a node. */
-  getEdgesBySource(qualifiedName: string): GraphEdge[] {
-    const rows = this._db()
+  async getEdgesBySource(qualifiedName: string): Promise<GraphEdge[]> {
+    const rows = await this._db()
       .prepare('SELECT * FROM edges WHERE source_qualified = ?')
       .all(qualifiedName) as EdgeRow[];
     return rows.map((r) => this._rowToEdge(r));
   }
 
   /** Incoming edges to a node. */
-  getEdgesByTarget(qualifiedName: string): GraphEdge[] {
-    const rows = this._db()
+  async getEdgesByTarget(qualifiedName: string): Promise<GraphEdge[]> {
+    const rows = await this._db()
       .prepare('SELECT * FROM edges WHERE target_qualified = ?')
       .all(qualifiedName) as EdgeRow[];
     return rows.map((r) => this._rowToEdge(r));
@@ -334,13 +290,13 @@ export class SqliteReader {
    * Edges where both source and target are in the given set.
    *
    * Uses a parameterised IN clause -- safe for arbitrary set sizes
-   * (better-sqlite3 handles large parameter lists efficiently).
+   * (values are bound separately from SQL).
    */
-  getEdgesAmong(qualifiedNames: Set<string>): GraphEdge[] {
+  async getEdgesAmong(qualifiedNames: Set<string>): Promise<GraphEdge[]> {
     if (qualifiedNames.size === 0) { return []; }
     const qns = [...qualifiedNames];
     const placeholders = qns.map(() => '?').join(',');
-    const rows = this._db()
+    const rows = await this._db()
       .prepare(
         `SELECT * FROM edges
          WHERE source_qualified IN (${placeholders})
@@ -355,31 +311,31 @@ export class SqliteReader {
   // -----------------------------------------------------------------------
 
   /** Aggregate counts, languages, last_updated, and embeddings count. */
-  getStats(): GraphStats {
+  async getStats(): Promise<GraphStats> {
     const db = this._db();
 
     const totalNodes = (
-      db.prepare('SELECT COUNT(*) AS cnt FROM nodes').get() as CountRow
+      await db.prepare('SELECT COUNT(*) AS cnt FROM nodes').get() as CountRow
     ).cnt;
 
     const totalEdges = (
-      db.prepare('SELECT COUNT(*) AS cnt FROM edges').get() as CountRow
+      await db.prepare('SELECT COUNT(*) AS cnt FROM edges').get() as CountRow
     ).cnt;
 
     const nodesByKind: Record<string, number> = {};
-    const nkRows = db
+    const nkRows = await db
       .prepare('SELECT kind, COUNT(*) AS cnt FROM nodes GROUP BY kind')
       .all() as KindCountRow[];
     for (const r of nkRows) { nodesByKind[r.kind] = r.cnt; }
 
     const edgesByKind: Record<string, number> = {};
-    const ekRows = db
+    const ekRows = await db
       .prepare('SELECT kind, COUNT(*) AS cnt FROM edges GROUP BY kind')
       .all() as KindCountRow[];
     for (const r of ekRows) { edgesByKind[r.kind] = r.cnt; }
 
     const languages = (
-      db
+      await db
         .prepare(
           "SELECT DISTINCT language FROM nodes WHERE language IS NOT NULL AND language != ''"
         )
@@ -387,18 +343,18 @@ export class SqliteReader {
     ).map((r) => r.language);
 
     const filesCount = (
-      db
+      await db
         .prepare("SELECT COUNT(*) AS cnt FROM nodes WHERE kind = 'File'")
         .get() as CountRow
     ).cnt;
 
-    const lastUpdated = this.getMetadata('last_updated') ?? null;
+    const lastUpdated = await this.getMetadata('last_updated') ?? null;
 
     // Embeddings count -- table may not exist
     let embeddingsCount = 0;
     try {
       embeddingsCount = (
-        db.prepare('SELECT COUNT(*) AS cnt FROM embeddings').get() as CountRow
+        await db.prepare('SELECT COUNT(*) AS cnt FROM embeddings').get() as CountRow
       ).cnt;
     } catch {
       // embeddings table does not exist -- that is fine
@@ -417,8 +373,8 @@ export class SqliteReader {
   }
 
   /** Read a single key from the metadata table. */
-  getMetadata(key: string): string | undefined {
-    const row = this._db()
+  async getMetadata(key: string): Promise<string | undefined> {
+    const row = await this._db()
       .prepare('SELECT value FROM metadata WHERE key = ?')
       .get(key) as MetadataRow | undefined;
     return row?.value;
@@ -437,14 +393,14 @@ export class SqliteReader {
    *  3. Return impacted nodes (excluding seeds), impacted files, and edges
    *     among all involved nodes.
    */
-  getImpactRadius(
+  async getImpactRadius(
     changedFiles: string[],
     maxDepth: number = 2,
-  ): ImpactRadius {
+  ): Promise<ImpactRadius> {
     // 1. Seed: all qualified names in changed files
     const seeds = new Set<string>();
     for (const f of changedFiles) {
-      for (const node of this.getNodesByFile(f)) {
+      for (const node of await this.getNodesByFile(f)) {
         seeds.add(node.qualifiedName);
       }
     }
@@ -461,7 +417,7 @@ export class SqliteReader {
         visited.add(qn);
 
         // Forward edges (things this node affects)
-        for (const e of this.getEdgesBySource(qn)) {
+        for (const e of await this.getEdgesBySource(qn)) {
           if (!visited.has(e.targetQualified)) {
             nextFrontier.add(e.targetQualified);
             impacted.add(e.targetQualified);
@@ -469,7 +425,7 @@ export class SqliteReader {
         }
 
         // Reverse edges (things that depend on this node)
-        for (const e of this.getEdgesByTarget(qn)) {
+        for (const e of await this.getEdgesByTarget(qn)) {
           if (!visited.has(e.sourceQualified)) {
             nextFrontier.add(e.sourceQualified);
             impacted.add(e.sourceQualified);
@@ -483,14 +439,14 @@ export class SqliteReader {
     // 3. Resolve to full node info
     const changedNodes: GraphNode[] = [];
     for (const qn of seeds) {
-      const node = this.getNode(qn);
+      const node = await this.getNode(qn);
       if (node) { changedNodes.push(node); }
     }
 
     const impactedNodes: GraphNode[] = [];
     for (const qn of impacted) {
       if (seeds.has(qn)) { continue; }
-      const node = this.getNode(qn);
+      const node = await this.getNode(qn);
       if (node) { impactedNodes.push(node); }
     }
 
@@ -500,7 +456,7 @@ export class SqliteReader {
 
     // Collect relevant edges among all involved nodes
     const allQns = new Set([...seeds, ...impacted]);
-    const edges = allQns.size > 0 ? this.getEdgesAmong(allQns) : [];
+    const edges = allQns.size > 0 ? await this.getEdgesAmong(allQns) : [];
 
     return { changedNodes, impactedNodes, impactedFiles, edges };
   }
@@ -514,12 +470,12 @@ export class SqliteReader {
    *
    * Mirrors the Python `GraphStore.get_nodes_by_size()` method.
    */
-  getNodesBySize(
+  async getNodesBySize(
     minLines: number = 50,
     kind?: string,
     filePathPattern?: string,
     limit: number = 50,
-  ): Array<GraphNode & { lineCount: number }> {
+  ): Promise<Array<GraphNode & { lineCount: number }>> {
     const conditions = ['(line_end - line_start + 1) >= ?'];
     const params: Array<string | number> = [minLines];
 
@@ -534,7 +490,7 @@ export class SqliteReader {
 
     params.push(limit);
     const where = conditions.join(' AND ');
-    const rows = this._db()
+    const rows = await this._db()
       .prepare(
         `SELECT * FROM nodes WHERE ${where} ` + // nosec
         'ORDER BY (line_end - line_start + 1) DESC LIMIT ?',
@@ -555,7 +511,7 @@ export class SqliteReader {
   // -----------------------------------------------------------------------
 
   /** Return the open database handle or throw. */
-  private _db(): DatabaseType {
+  private _db(): ReadonlyDatabase {
     if (!this.db) {
       throw new Error('SqliteReader: database is closed');
     }

@@ -10,6 +10,7 @@ import tempfile
 
 import yaml
 
+from action_artifact import compare_validators
 from public_parity import pinned_reference
 
 
@@ -77,6 +78,7 @@ def main():
             breach = parsed["risk_score"] >= 0.7
             step("Enforce risk gate",{"FAIL_ON_RISK":"high"},expect=3 if breach else 0)
             cases += 1
+        compare_validators(source, upstream, (folder/"crg-comment.md").read_bytes())
         (folder/"crg-report.json").write_bytes(b"analysis interrupted")
         step("Render markdown report")
         assert (folder/"env").read_text().splitlines()[-1]=="RENDER_STATUS=4"

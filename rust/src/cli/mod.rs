@@ -518,6 +518,14 @@ pub fn dispatch() -> Result<()> {
                         eprintln!("INFO: Progress: {total}/{total} files parsed");
                     }
                 }
+                if let Some(imports) = &report.postprocess.python
+                    && imports.imports_updated > 0
+                {
+                    eprintln!(
+                        "INFO: Python import resolution: {}",
+                        wire::value_repr(&serde_json::json!(imports))
+                    );
+                }
                 let enrichment = &report.jedi_enrichment;
                 if enrichment["reason"] == "jedi not installed" {
                     eprintln!("INFO: Jedi not installed, skipping Python enrichment");

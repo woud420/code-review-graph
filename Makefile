@@ -7,7 +7,14 @@ dev:
 	cargo run --locked --bin code-review-graph -- --help
 
 build:
-	CRG_FULL_GRAMMARS=1 cargo build --workspace --release --locked --bins
+	CRG_FULL_GRAMMARS=1 cargo build --workspace --release --locked --bins $(if $(FEATURES),--features "$(FEATURES)")
+
+.PHONY: native-archive
+ARCHIVE ?= code-review-graph-native.tar.gz
+native-archive: build
+	tar -czf "$(ARCHIVE)" -C "$(TARGET_DIR)/release" code-review-graph crg-daemon crg-render-pr-comment \
+	  -C "$(CURDIR)/rust" LICENSE assets/visualization/D3-LICENSE grammar-pack/LICENSE grammar-pack/UPSTREAM.md \
+	  vendor/numpy/LICENSE vendor/tree-sitter-bibtex/LICENSE vendor/tree-sitter-embedded-template/LICENSE
 
 test:
 	cargo test --workspace --locked
@@ -61,7 +68,7 @@ PARITY_CASES := cfamily_parity java_parity java_events_parity rescript_modules_p
   install_options_parity hooks_parity http_parity update_parity \
   rust_scoped_parity worktree_parity doctor_parity watch_parity \
   follow_symlinks_parity rust_project_parity language_coverage_parity custom_grammar_parity visualize_parity \
-  history_parity config_parity query_parity detect_parity \
+  history_parity config_parity query_parity detect_parity review_limits_parity package_review_parity \
   postprocess_parity search_parity
 PROOF_CASES := cfamily_parity java_parity php_parity lua_parity \
   extended_languages_parity powershell_parity vbnet_parity robot_parity \

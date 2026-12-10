@@ -36,6 +36,12 @@ def fixture_build_counts(command, root, options, database, *, include_raw=True):
 
 def compare_member_occurrences(upstream, binary, env):
     cases = {
+        "function-name-as-local": (
+            "from pathlib import Path\n\n"
+            "def repo(tmp_path: Path) -> Path:\n    repo = tmp_path / 'repo'\n    repo.mkdir()\n"
+            "class directory: pass\n"
+            "def probe(): directory.mkdir()"
+        ),
         "method-read-and-call": "def use(x: A): return x.plain, x.plain()",
         "callable-property": "def use(x: A): return x.value, x.value()",
         "called-property": "def use(x: A): return x.value()",
@@ -68,4 +74,10 @@ def compare_member_occurrences(upstream, binary, env):
                     calls.append(sorted((*row[:-1], json.dumps(json.loads(row[-1]), sort_keys=True)) for row in rows))
             assert reports[0] == reports[1], (case, reports)
             assert calls[0] and calls[0] == calls[1], (case, calls)
+            if case == "function-name-as-local":
+                evidence = {json.loads(row[-1])["receiver"]: json.loads(row[-1])
+                            for row in calls[0] if row[1] == "mkdir"}
+                assert evidence == {"repo": {"receiver": "repo", "receiver_binding": "unknown"},
+                                    "directory": {"receiver": "directory", "receiver_binding": "class",
+                                                  "receiver_class": "directory"}}, evidence
             print(f"{case}: Python and Rust matched stored call evidence and build counts {reports[0]}")

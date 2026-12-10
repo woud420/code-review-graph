@@ -36,6 +36,8 @@ pub struct Report {
     pub spring: java::Counts,
     pub temporal: java::Counts,
     pub hcl: super::hcl::Counts,
+    #[serde(skip)]
+    pub python: Option<super::python_imports::Counts>,
     pub rescript: rescript::Summary,
     pub event: Option<spring_events::EventResolution>,
     pub aop: aop::Summary,

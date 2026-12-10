@@ -91,7 +91,7 @@ export function registerReviewCommand(
           // 2. Compute blast radius
           const config = vscode.workspace.getConfiguration('codeReviewGraph');
           const depth = config.get<number>('blastRadiusDepth', 2);
-          const impact = reader.getImpactRadius(changedFiles, depth);
+          const impact = await reader.getImpactRadius(changedFiles, depth);
 
           // 3. Update tree provider
           blastRadiusProvider.setResults(

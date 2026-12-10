@@ -71,65 +71,78 @@ jobs:
           VALIDATED_PR_NUMBER: ${{ runner.temp }}/crg-pr-number.txt
         run: |
           set -euo pipefail
-          python - <<'PY'
-          import os
-          import re
-          from pathlib import Path
+          node --input-type=commonjs - <<'JS'
+          const fs = require('node:fs');
+          const path = require('node:path');
+          const { env } = process;
 
-          root = Path(os.environ["DOWNLOAD_DIR"])
-          if not root.is_dir() or root.is_symlink():
-              raise SystemExit("Artifact extraction root is not a safe directory")
+          function reject(message) {
+            process.stderr.write(message + '\n');
+            process.exit(1);
+          }
 
-          entries = {path.name: path for path in root.iterdir()}
-          expected = {"crg-comment.md", "pr-number.txt"}
-          if set(entries) != expected:
-              raise SystemExit("Artifact must contain exactly the expected files")
-          if any(path.is_symlink() or not path.is_file() for path in entries.values()):
-              raise SystemExit("Artifact entries must be regular files")
+          const root = env.DOWNLOAD_DIR;
+          if (!fs.lstatSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+            reject('Artifact extraction root is not a safe directory');
+          }
+          const entries = fs.readdirSync(root, { withFileTypes: true });
+          const expected = new Set(['crg-comment.md', 'pr-number.txt']);
+          if (entries.length !== expected.size || entries.some(e => !expected.has(e.name))) {
+            reject('Artifact must contain exactly the expected files');
+          }
+          if (entries.some(e => !e.isFile())) {
+            reject('Artifact entries must be regular files');
+          }
 
-          pr_file = entries["pr-number.txt"]
-          if pr_file.stat().st_size > int(os.environ["MAX_PR_NUMBER_BYTES"]):
-              raise SystemExit("PR number artifact is too large")
-          try:
-              pr_text = pr_file.read_bytes().decode("ascii")
-          except UnicodeDecodeError as exc:
-              raise SystemExit("PR number must be ASCII") from exc
-          if re.fullmatch(r"[1-9][0-9]{0,9}\n?", pr_text) is None:
-              raise SystemExit("PR number must contain only a positive integer")
+          function readBounded(name, limit, minimum, sizeError) {
+            const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+            const fd = fs.openSync(path.join(root, name), O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+            try {
+              if (!fs.fstatSync(fd).isFile()) reject('Artifact entries must be regular files');
+              const bytes = Buffer.alloc(limit + 1);
+              let used = 0;
+              while (used < bytes.length) {
+                const size = fs.readSync(fd, bytes, used, bytes.length - used, null);
+                if (size === 0) break;
+                used += size;
+              }
+              if (used < minimum || used > limit) reject(sizeError);
+              return bytes.subarray(0, used);
+            } finally {
+              fs.closeSync(fd);
+            }
+          }
 
-          report_file = entries["crg-comment.md"]
-          report_size = report_file.stat().st_size
-          if report_size == 0 or report_size > int(os.environ["MAX_REPORT_BYTES"]):
-              raise SystemExit("Report artifact is empty or too large")
-          try:
-              text = report_file.read_bytes().decode("utf-8")
-          except UnicodeDecodeError as exc:
-              raise SystemExit("Report must be valid UTF-8") from exc
-          if any(ord(char) < 32 and char not in "\n\r\t" for char in text):
-              raise SystemExit("Report contains disallowed control characters")
-          if "\x7f" in text:
-              raise SystemExit("Report contains disallowed control characters")
+          const number = readBounded('pr-number.txt', Number(env.MAX_PR_NUMBER_BYTES), 0,
+                                     'PR number artifact is too large');
+          if (number.some(byte => byte > 0x7f)) reject('PR number must be ASCII');
+          const pr = number.toString('ascii');
+          if (!/^[1-9][0-9]{0,9}\n?$/.test(pr)) {
+            reject('PR number must contain only a positive integer');
+          }
 
-          marker = os.environ["TRUSTED_MARKER"]
-          text = text.replace(marker, "")
-          text = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\n")
-          if not text.startswith("## code-review-graph review\n"):
-              raise SystemExit("Report has an unexpected heading")
-          if "*Powered by [code-review-graph]" not in text:
-              raise SystemExit("Report is missing its expected footer")
+          const report = readBounded('crg-comment.md', Number(env.MAX_REPORT_BYTES), 1,
+                                     'Report artifact is empty or too large');
+          let text;
+          try {
+            // Preserve a leading BOM so the heading check sees the original text.
+            text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(report);
+          } catch {
+            reject('Report must be valid UTF-8');
+          }
+          if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
+            reject('Report contains disallowed control characters');
+          }
+          const marker = env.TRUSTED_MARKER;
+          text = text.replaceAll(marker, '').replace(/\r\n?/g, '\n').replace(/^\n+/, '');
+          if (!text.startsWith('## code-review-graph review\n')) reject('Report has an unexpected heading');
+          if (!text.includes('*Powered by [code-review-graph]')) reject('Report is missing its expected footer');
+          const body = Buffer.from(marker + '\n\n' + text.replaceAll('@', '&#64;'));
+          if (body.length > Number(env.MAX_BODY_BYTES)) reject('Wrapped comment exceeds the GitHub body limit');
 
-          # Prevent PR-controlled report text from creating GitHub mentions.
-          text = text.replace("@", "&#64;")
-          body = f"{marker}\n\n{text}"
-          body_bytes = body.encode("utf-8")
-          if len(body_bytes) > int(os.environ["MAX_BODY_BYTES"]):
-              raise SystemExit("Wrapped comment exceeds the GitHub body limit")
-
-          Path(os.environ["COMMENT_BODY"]).write_bytes(body_bytes)
-          Path(os.environ["VALIDATED_PR_NUMBER"]).write_text(
-              str(int(pr_text)), encoding="ascii"
-          )
-          PY
+          fs.writeFileSync(env.COMMENT_BODY, body);
+          fs.writeFileSync(env.VALIDATED_PR_NUMBER, pr.trimEnd(), 'ascii');
+          JS
 
       - name: Upsert sticky PR comment
         env:

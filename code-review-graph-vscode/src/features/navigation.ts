@@ -21,7 +21,7 @@ export function registerNavigationCommands(
             }
 
             // Resolve node at cursor
-            const node = resolveNodeAtCursor(reader);
+            const node = await resolveNodeAtCursor(reader);
             if (!node) {
                 vscode.window.showWarningMessage(
                     'Code Graph: No graph node found at the current cursor position.',
@@ -30,7 +30,7 @@ export function registerNavigationCommands(
             }
 
             // Query incoming CALLS edges
-            const edges = reader.getEdgesByTarget(node.qualifiedName);
+            const edges = await reader.getEdgesByTarget(node.qualifiedName);
             const callerEdges = edges.filter((e) => e.kind === 'CALLS');
 
             if (callerEdges.length === 0) {
@@ -49,7 +49,7 @@ export function registerNavigationCommands(
             }> = [];
 
             for (const edge of callerEdges) {
-                const callerNode = reader.getNode(edge.sourceQualified);
+                const callerNode = await reader.getNode(edge.sourceQualified);
                 items.push({
                     label: callerNode?.name ?? edge.sourceQualified,
                     description: callerNode?.filePath ?? edge.filePath,
@@ -80,7 +80,7 @@ export function registerNavigationCommands(
             }
 
             // Resolve node at cursor
-            const node = resolveNodeAtCursor(reader);
+            const node = await resolveNodeAtCursor(reader);
             if (!node) {
                 vscode.window.showWarningMessage(
                     'Code Graph: No graph node found at the current cursor position.',
@@ -89,10 +89,10 @@ export function registerNavigationCommands(
             }
 
             // --- Collect test qualified names from TESTED_BY edges (both directions) ---
-            const incomingEdges = reader.getEdgesByTarget(node.qualifiedName);
+            const incomingEdges = await reader.getEdgesByTarget(node.qualifiedName);
             const incomingTestEdges = incomingEdges.filter((e) => e.kind === 'TESTED_BY');
 
-            const outgoingEdges = reader.getEdgesBySource(node.qualifiedName);
+            const outgoingEdges = await reader.getEdgesBySource(node.qualifiedName);
             const outgoingTestEdges = outgoingEdges.filter((e) => e.kind === 'TESTED_BY');
 
             const testQualifiedNames = new Set<string>([
@@ -103,7 +103,7 @@ export function registerNavigationCommands(
             // --- Also search by naming convention: test_{name}, Test{name} ---
             const conventionPatterns = [`test_${node.name}`, `Test${node.name}`];
             for (const pattern of conventionPatterns) {
-                const matches = reader.searchNodes(pattern, 10);
+                const matches = await reader.searchNodes(pattern, 10);
                 for (const match of matches) {
                     if (match.isTest || match.kind === 'Test') {
                         testQualifiedNames.add(match.qualifiedName);
@@ -127,7 +127,7 @@ export function registerNavigationCommands(
             }> = [];
 
             for (const tqn of testQualifiedNames) {
-                const testNode = reader.getNode(tqn);
+                const testNode = await reader.getNode(tqn);
                 items.push({
                     label: testNode?.name ?? tqn,
                     description: testNode?.filePath ?? '',
@@ -166,7 +166,7 @@ export function registerNavigationCommands(
                 return;
             }
 
-            const results = reader.searchNodes(query, 30);
+            const results = await reader.searchNodes(query, 30);
 
             if (results.length === 0) {
                 vscode.window.showInformationMessage(
