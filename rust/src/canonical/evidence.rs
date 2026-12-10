@@ -1,7 +1,7 @@
 use super::{Source, import_target, qualified};
 use crate::model::{Import, ParsedFile, PythonReceiver, PythonType};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 pub(super) struct ReturnIndex(HashMap<String, HashMap<String, String>>);
@@ -35,7 +35,6 @@ pub(super) struct CallEvidence<'a> {
     sites: HashMap<(&'a str, usize, &'a str), &'a PythonReceiver>,
     expressions: HashMap<(&'a str, usize, &'a str), Vec<&'a PythonReceiver>>,
     by_method: HashMap<(&'a str, usize, &'a str), &'a PythonReceiver>,
-    properties: HashSet<(&'a str, usize, &'a str)>,
     imports: BTreeMap<&'a str, &'a Import>,
 }
 
@@ -60,13 +59,6 @@ impl<'a> CallEvidence<'a> {
                 expressions.entry(key).or_default().push(site);
             }
         }
-        let properties = facts
-            .python
-            .members
-            .iter()
-            .filter(|m| m.property)
-            .map(|m| (m.caller.as_str(), m.line, m.raw.as_str()))
-            .collect();
         let mut imports = BTreeMap::new();
         for binding in facts
             .imports
@@ -91,7 +83,6 @@ impl<'a> CallEvidence<'a> {
             sites,
             by_method,
             expressions,
-            properties,
             imports,
         }
     }
@@ -357,9 +348,6 @@ impl<'a> CallEvidence<'a> {
             }
             return Value::Null;
         }
-        if bound.is_some() && self.properties.contains(&site_key) {
-            return json!({"python_property_read":true});
-        }
         let Some(site) = self.sites.get(&site_key).or_else(|| {
             raw.contains('.')
                 .then(|| self.by_method.get(&(caller, line, method)))
@@ -403,10 +391,18 @@ impl<'a> CallEvidence<'a> {
                 .and_then(|d| d.parent.as_deref())
         {
             let mut extra = json!({"receiver":name});
-            if bound.is_none() {
-                extra["claimed_endpoint"] = json!(format!(
-                    "{}::{parent}.{method}",
-                    self.root.join(self.file).display()
+            let written = format!("{parent}.{method}");
+            let key = match bound {
+                None => Some("claimed_endpoint"),
+                Some((file, symbol)) if file != self.file || symbol != written => {
+                    Some("inherited_endpoint")
+                }
+                _ => None,
+            };
+            if let Some(key) = key {
+                extra[key] = json!(qualified(
+                    &self.root.join(self.file).to_string_lossy(),
+                    &written
                 ));
             }
             return extra;

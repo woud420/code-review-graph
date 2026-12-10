@@ -548,7 +548,7 @@ pub fn dispatch() -> Result<()> {
                 if full {
                     println!(
                         "Full build: {} files, {} nodes, {} edges (postprocess={postprocess})",
-                        report.files_parsed, report.nodes, report.edges
+                        report.files_parsed, report.nodes, report.emitted_edges
                     );
                     if report.files_parsed == 0 {
                         eprintln!(
@@ -563,12 +563,12 @@ pub fn dispatch() -> Result<()> {
                 } else if report.full {
                     println!(
                         "Full rebuild (no usable incremental base): {} files, {} nodes, {} edges (postprocess={postprocess})",
-                        report.files_parsed, report.nodes, report.edges
+                        report.files_parsed, report.nodes, report.emitted_edges
                     );
                 } else {
                     println!(
                         "Incremental: {} files updated, {} nodes, {} edges (postprocess={postprocess})",
-                        report.files_parsed, report.updated_nodes, report.updated_edges
+                        report.files_parsed, report.updated_nodes, report.emitted_edges
                     );
                 }
             }

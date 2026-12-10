@@ -54,6 +54,8 @@ pub struct IndexReport {
     pub files_deleted: usize,
     pub updated_nodes: i64,
     pub updated_edges: i64,
+    /// Parser edge occurrences in this build, before storage and postprocessing.
+    pub emitted_edges: i64,
     pub nodes: i64,
     pub edges: i64,
     pub files: i64,
@@ -61,7 +63,7 @@ pub struct IndexReport {
     pub embeddings: embeddings::Refresh,
 }
 
-const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "6" } else { "5" };
+const INDEX_VERSION: &str = if cfg!(crg_full_grammars) { "8" } else { "7" };
 
 pub(crate) fn read_only() -> bool {
     std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
@@ -291,9 +293,9 @@ pub fn index_sources(
             }
         } else {
             match metadata(&tx, "rust_index_version")?.as_deref() {
-                Some("1" | "2" | "3" | "4") => upgrade = true,
-                Some("5") if cfg!(crg_full_grammars) => upgrade = true,
-                Some("6") if !cfg!(crg_full_grammars) => anyhow::bail!(
+                Some("1" | "2" | "3" | "4" | "5") => upgrade = true,
+                Some("6" | "7") if cfg!(crg_full_grammars) => upgrade = true,
+                Some("6" | "8") if !cfg!(crg_full_grammars) => anyhow::bail!(
                     "this graph requires the full grammar pack; use a release build to update it"
                 ),
                 Some(INDEX_VERSION) => {}
@@ -574,6 +576,15 @@ pub fn index_sources(
     } else {
         level
     };
+    let emitted_edges = if changed {
+        tx.query_row(
+            "SELECT coalesce(sum(occurrences),0) FROM imported",
+            [],
+            |r| r.get(0),
+        )?
+    } else {
+        0
+    };
     let requested = match sources {
         Sources::Build { enrich, .. } => enrich,
         _ => None,
@@ -632,6 +643,7 @@ pub fn index_sources(
         files_deleted: deleted,
         updated_nodes,
         updated_edges,
+        emitted_edges,
         files: files.len() as i64,
         nodes: tx.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))?,
         edges: tx.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?,
@@ -752,8 +764,11 @@ fn edge(
     line: usize,
     resolution: Option<&str>,
 ) -> Result<()> {
-    tx.prepare_cached("INSERT OR IGNORE INTO imported(kind,source,target,path,line,resolution) VALUES(?,?,?,?,?,?)")?
-        .execute(params![kind, source, target, path, line as i64, resolution])?;
+    tx.prepare_cached(
+        "INSERT INTO imported(kind,source,target,path,line,resolution) VALUES(?,?,?,?,?,?)
+        ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+1",
+    )?
+    .execute(params![kind, source, target, path, line as i64, resolution])?;
     Ok(())
 }
 
@@ -763,9 +778,11 @@ fn import_edge(
     target: &str,
     line: usize,
     extra: &serde_json::Value,
+    occurrences: i64,
 ) -> Result<()> {
-    tx.prepare_cached("INSERT OR IGNORE INTO imported(kind,source,target,path,line,extra) VALUES('IMPORTS_FROM',?1,?2,?1,?3,?4)")?
-        .execute(params![path,target,line as i64,extra.to_string()])?;
+    tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra,occurrences) VALUES('IMPORTS_FROM',?1,?2,?1,?3,?4,?5)
+        ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+excluded.occurrences")?
+        .execute(params![path,target,line as i64,extra.to_string(),occurrences])?;
     Ok(())
 }
 
@@ -780,19 +797,20 @@ struct Writer<'a> {
 
 fn begin_edges(tx: &Transaction) -> Result<()> {
     tx.execute_batch("CREATE TEMP TABLE affected(file TEXT PRIMARY KEY);
-            CREATE TEMP TABLE imported(kind TEXT,source TEXT,target TEXT,path TEXT,line INTEGER,resolution TEXT,extra TEXT DEFAULT '{}', hcl_rebound INTEGER DEFAULT 0,
+            CREATE TEMP TABLE imported(kind TEXT,source TEXT,target TEXT,path TEXT,line INTEGER,resolution TEXT,extra TEXT DEFAULT '{}', hcl_rebound INTEGER DEFAULT 0, occurrences INTEGER NOT NULL DEFAULT 1,
                 PRIMARY KEY(kind,source,target,path,line))")?;
     Ok(())
 }
 
 fn replace_edges(tx: &Transaction) -> Result<()> {
     tx.execute_batch("DELETE FROM edges WHERE file_path IN (SELECT file FROM affected);
-            INSERT OR IGNORE INTO imported(kind,source,target,path,line,extra)
-                SELECT 'TESTED_BY',e.target,e.source,e.path,e.line,
+            INSERT INTO imported(kind,source,target,path,line,occurrences,extra)
+                SELECT 'TESTED_BY',e.target,e.source,e.path,e.line,e.occurrences,
                     CASE WHEN json_type(e.extra,'$.bare_call_target') IS NULL THEN e.extra
                          ELSE json_set(json_remove(e.extra,'$.bare_call_target'),'$.bare_tested_by_source',json_extract(e.extra,'$.bare_call_target')) END
                     FROM imported e
-                JOIN nodes n ON n.qualified_name=e.source WHERE e.kind='CALLS' AND n.kind='Test' AND (n.language NOT IN ('rescript','vbnet') OR EXISTS(SELECT 1 FROM nodes f WHERE f.qualified_name=e.path AND f.is_test));
+                JOIN nodes n ON n.qualified_name=e.source WHERE e.kind='CALLS' AND n.kind='Test' AND (n.language NOT IN ('rescript','vbnet') OR EXISTS(SELECT 1 FROM nodes f WHERE f.qualified_name=e.path AND f.is_test))
+                ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+excluded.occurrences;
             INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at)
                 SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec') FROM imported ORDER BY rowid")?;
     Ok(())
@@ -1177,12 +1195,13 @@ impl Writer<'_> {
                 target.as_deref().and_then(Path::to_str).unwrap_or(module),
                 *line,
                 &serde_json::json!({}),
+                1,
             )?;
         }
         for (form, module, line) in &facts.ruby.imports {
             let (target, extra) =
                 crate::parser::ruby::imports::resolve(root, relative, form, module, paths);
-            import_edge(tx, path, &target, *line, &extra)?;
+            import_edge(tx, path, &target, *line, &extra, 1)?;
         }
         for e in &facts.syntax.edges {
             let reference = ((source.language == "vbnet"
@@ -1222,7 +1241,7 @@ impl Writer<'_> {
                 })
                 .flatten()
                 .map(|f| root.join(f).to_string_lossy().into_owned());
-            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra")?
+            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1")?
                 .execute(params![e.kind, qualified(path,&e.owner), robot.as_deref().or(snippet.as_deref()).or(php.as_deref()).or(local.as_deref()).or(reference.as_deref()).unwrap_or(&e.target), path, e.line as i64, e.extra.to_string()])?;
         }
         for (line, module) in &facts.cfamily.imports {
@@ -1238,7 +1257,14 @@ impl Writer<'_> {
             } else {
                 serde_json::json!({})
             };
-            import_edge(tx, path, target.as_deref().unwrap_or(module), *line, &extra)?;
+            import_edge(
+                tx,
+                path,
+                target.as_deref().unwrap_or(module),
+                *line,
+                &extra,
+                1,
+            )?;
         }
         for (caller, name, line) in &facts.typescript.references {
             let target = if facts
@@ -1268,7 +1294,7 @@ impl Writer<'_> {
         let cargo = (source.language == "rust")
             .then(|| imports::rust::Project::load(root, &full_path, rust_modules))
             .flatten();
-        for (line, module) in &source.imports {
+        for ((line, module), &occurrences) in &source.imports {
             let target = if source.language == "rust" {
                 cargo
                     .as_ref()
@@ -1283,7 +1309,7 @@ impl Writer<'_> {
             let (target, extra) = source
                 .import_details
                 .resolve(root, relative, module, target, *line, paths);
-            import_edge(tx, path, &target, *line, &extra)?;
+            import_edge(tx, path, &target, *line, &extra, occurrences)?;
         }
         for (kind, from, to, line) in
             source
@@ -1294,14 +1320,14 @@ impl Writer<'_> {
                 let (target, extra) = source
                     .import_details
                     .resolve(root, relative, "", to, line, paths);
-                import_edge(tx, &from, &target, line, &extra)?;
+                import_edge(tx, &from, &target, line, &extra, 1)?;
             } else {
                 edge(tx, kind, &from, &to, path, line, None)?;
             }
         }
         let evidence = evidence::CallEvidence::new(root, relative, facts, source, paths, returns);
-        let mut write_call=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra) VALUES('CALLS',?,?,?,?,?,?)
-            ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra")?;
+        let mut write_call=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra,occurrences) VALUES('CALLS',?,?,?,?,?,?,?)
+            ON CONFLICT(kind,source,target,path,line) DO UPDATE SET extra=excluded.extra,occurrences=occurrences+excluded.occurrences")?;
         let rust_target = |raw: &str| {
             if source.language != "rust" {
                 return None;
@@ -1313,7 +1339,7 @@ impl Writer<'_> {
         };
         let mut resolved = BTreeSet::new();
         let mut stmt = staging.prepare_cached(
-            "SELECT source,raw_target,line,target_file,target FROM call_sites WHERE source_file=?",
+            "SELECT source,raw_target,line,target_file,target,occurrences,property_read FROM call_sites WHERE source_file=?",
         )?;
         let mut rows = stmt.query([relative])?;
         while let Some(row) = rows.next()? {
@@ -1328,7 +1354,11 @@ impl Writer<'_> {
             let symbol: String = row.get(4)?;
             let target = rust_target(&raw)
                 .unwrap_or_else(|| qualified(&root.join(&file).to_string_lossy(), &symbol));
-            let extra = evidence.describe(&caller, &raw, line, Some((&file, &symbol)));
+            let extra = if row.get::<_, bool>(6)? {
+                serde_json::json!({"python_property_read":true})
+            } else {
+                evidence.describe(&caller, &raw, line, Some((&file, &symbol)))
+            };
             write_call.execute(params![
                 qualified(path, &caller),
                 target,
@@ -1339,7 +1369,8 @@ impl Writer<'_> {
                     "{}".into()
                 } else {
                     extra.to_string()
-                }
+                },
+                row.get::<_, i64>(5)?
             ])?;
             resolved.insert((caller, raw, line));
         }
@@ -1357,7 +1388,8 @@ impl Writer<'_> {
                             "{}".to_owned()
                         } else {
                             extra.to_string()
-                        }
+                        },
+                        1
                     ])?;
                     continue;
                 }
@@ -1389,7 +1421,8 @@ impl Writer<'_> {
                         "{}".into()
                     } else {
                         extra.to_string()
-                    }
+                    },
+                    1
                 ])?;
             }
         }

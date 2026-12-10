@@ -446,11 +446,11 @@ def capture(args, temp):
                 result.check("standalone/" + name, expected[name], actual[name])
         tested_commands.update({"register","repos","unregister","postprocess","mcp","wiki"})
         untested_tools = sorted(set(untested_tools) - {"run_postprocess_tool","cross_repo_search_tool","semantic_search_nodes_tool","generate_wiki_tool"})
-        from build_tool_parity import run as exercise_build
+        from build_tool_parity import run as exercise_build, setup_build_repo
         build_dir = temp / "mcp-build"
         build_dir.mkdir()
         build_repo=build_dir / "repo"
-        setup(build_repo)
+        setup_build_repo(build_repo)
         fresh=build_dir / "pristine"
         shutil.copytree(build_repo,fresh)
         builds=exercise_build(reference,build_repo,env)

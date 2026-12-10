@@ -22,7 +22,7 @@ pub(super) struct Source<'a> {
     pub language: &'a str,
     pub lines: usize,
     pub declarations: BTreeMap<(usize, String), Declaration>,
-    pub imports: BTreeSet<(usize, String)>,
+    pub imports: BTreeMap<(usize, String), i64>,
 }
 
 fn text<'a>(node: Node<'_>, source: &'a str) -> &'a str {
@@ -187,7 +187,7 @@ impl<'a> Source<'a> {
             language,
             lines: source.bytes().filter(|b| *b == b'\n').count() + 1,
             declarations: BTreeMap::new(),
-            imports: BTreeSet::new(),
+            imports: BTreeMap::new(),
         };
         let mut pending = vec![tree.root_node()];
         while let Some(node) = pending.pop() {
@@ -258,30 +258,29 @@ impl<'a> Source<'a> {
                 }
                 "use_declaration" => {
                     if let Some(arg) = node.child_by_field_name("argument") {
-                        rust_use_paths(arg, source, line, &mut result.imports);
+                        for (_, module) in super::imports::rust::bindings(arg, source) {
+                            *result.imports.entry((line, module)).or_default() += 1;
+                        }
                     }
                 }
                 "import_from_statement" => {
                     if let Some(module) = field(node, "module_name", source) {
-                        result.imports.insert((line, module.to_owned()));
+                        *result.imports.entry((line, module.to_owned())).or_default() += 1;
                     }
                 }
                 "import_statement" if language == "python" => {
                     let mut cursor = node.walk();
                     for item in node.children_by_field_name("name", &mut cursor) {
-                        result.imports.insert((
-                            line,
-                            field(item, "name", source)
-                                .unwrap_or(text(item, source))
-                                .to_owned(),
-                        ));
+                        let name = field(item, "name", source).unwrap_or(text(item, source));
+                        *result.imports.entry((line, name.to_owned())).or_default() += 1;
                     }
                 }
                 "import_statement" | "export_statement" => {
                     if let Some(module) = field(node, "source", source) {
-                        result
-                            .imports
-                            .insert((line, module.trim_matches(['\'', '"']).to_owned()));
+                        let module = module.trim_matches(['\'', '"']).to_owned();
+                        // Re-exports invalidate importers, but only import statements emit parser edges.
+                        *result.imports.entry((line, module)).or_default() +=
+                            i64::from(node.kind() == "import_statement");
                     }
                 }
                 _ => {}
@@ -293,10 +292,65 @@ impl<'a> Source<'a> {
     }
 }
 
-fn rust_use_paths(node: Node<'_>, source: &str, line: usize, out: &mut BTreeSet<(usize, String)>) {
-    out.extend(
-        super::imports::rust::bindings(node, source)
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn import_counts_follow_statements_and_keep_reexport_dependencies() -> Result<()> {
+        for (file, code, expected) in [
+            (
+                "sample.py",
+                "import item, item as alt; import other",
+                vec![("item", 2), ("other", 1)],
+            ),
+            (
+                "sample.rs",
+                "use lib::{item, item as alt, other}; use lib::item;",
+                vec![("lib::item", 3), ("lib::other", 1)],
+            ),
+            (
+                "sample.ts",
+                "import 'item'; export * from 'item'; import 'item'; export * from 'other';",
+                vec![("item", 2), ("other", 0)],
+            ),
+        ] {
+            let source = Source::parse(Path::new(file), code)?;
+            assert_eq!(
+                source.imports,
+                expected
+                    .into_iter()
+                    .map(|(name, count)| ((1, name.into()), count))
+                    .collect(),
+                "{file}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn from_import_counts_each_submodule_once_per_statement() -> Result<()> {
+        let source = Source::parse(
+            Path::new("sample.py"),
+            "from pkg import item, item as alt, other; from pkg import item",
+        )?;
+        assert_eq!(source.imports[&(1, "pkg".into())], 2);
+        let paths = ["pkg/__init__.py", "pkg/item.py", "pkg/other.py"]
+            .map(str::to_owned)
+            .into();
+        let rows = source.extra_edges.rows(
+            Path::new(""),
+            "sample.py",
+            &crate::model::ParsedFile::default(),
+            &paths,
+            None,
+        );
+        let mut modules = rows
             .into_iter()
-            .map(|(_, path)| (line, path)),
-    );
+            .map(|(_, _, target, _)| target)
+            .collect::<Vec<_>>();
+        modules.sort();
+        assert_eq!(modules, ["pkg/item.py", "pkg/item.py", "pkg/other.py"]);
+        Ok(())
+    }
 }

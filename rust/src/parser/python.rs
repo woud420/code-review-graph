@@ -32,12 +32,53 @@ fn decorators<'s>(node: Node<'_>, source: &'s str) -> Vec<&'s str> {
 
 #[derive(Default)]
 struct Frame {
+    class_receiver: Option<String>,
     start: usize,
     end: usize,
     bindings: HashMap<String, Option<PythonType>>,
     receivers: HashMap<String, Option<PythonType>>,
     declared: HashMap<String, String>,
     class_scope: bool,
+}
+
+fn class_receiver(node: Node<'_>, source: &str) -> Option<String> {
+    if !decorators(node, source)
+        .iter()
+        .any(|name| name.rsplit('.').next() == Some("classmethod"))
+    {
+        return None;
+    }
+    let first = node.child_by_field_name("parameters")?.named_child(0)?;
+    let name = match first.kind() {
+        "identifier" => first,
+        "typed_parameter" | "typed_default_parameter" | "default_parameter" => children(first)
+            .into_iter()
+            .find(|child| child.kind() == "identifier")?,
+        _ => return None,
+    };
+    Some(text(name, source).to_owned())
+}
+
+fn attribute_is_stored(node: Node<'_>) -> bool {
+    let mut parent = node.parent();
+    while let Some(outer) = parent {
+        let target = match outer.kind() {
+            "attribute" | "subscript" | "augmented_assignment" => return false,
+            "delete_statement" => return true,
+            "assignment" | "for_statement" | "for_in_clause" => outer
+                .child_by_field_name("left")
+                .or_else(|| outer.child_by_field_name("target")),
+            "as_pattern" => outer.child_by_field_name("alias"),
+            _ => {
+                parent = outer.parent();
+                continue;
+            }
+        };
+        return target.is_some_and(|t| {
+            t.start_byte() <= node.start_byte() && node.end_byte() <= t.end_byte()
+        });
+    }
+    false
 }
 
 impl Frame {
@@ -180,7 +221,10 @@ impl Reader<'_> {
         }
         match node.kind() {
             "identifier" => {
-                if matches!(expr, "self" | "cls") && !class.is_empty() {
+                if !class.is_empty()
+                    && (matches!(expr, "self" | "cls")
+                        || self.frames.last()?.class_receiver.as_deref() == Some(expr))
+                {
                     return Some(PythonType::Named(class.to_owned()));
                 }
                 for frame in self.frames.iter().rev() {
@@ -389,6 +433,11 @@ impl Reader<'_> {
                     self.export(name, &id);
                 }
                 let frame = Frame {
+                    class_receiver: if is_class || class.is_empty() {
+                        None
+                    } else {
+                        class_receiver(node, self.source)
+                    },
                     class_scope: is_class,
                     start: node.start_position().row + 1,
                     end: node.end_position().row + 1,
@@ -434,17 +483,31 @@ impl Reader<'_> {
                     node.child_by_field_name("object"),
                     field(node, "attribute", self.source),
                 ) && let Some(ty) = self.evidence(receiver, class)
+                    && !attribute_is_stored(node)
                 {
                     let property = !node.parent().is_some_and(|p| {
                         p.kind() == "call" && p.child_by_field_name("function") == Some(node)
                     });
+                    let raw = if !property
+                        && text(receiver, self.source) == "self"
+                        && !class.is_empty()
+                    {
+                        format!("{class}.{member}")
+                    } else {
+                        text(node, self.source).to_owned()
+                    };
                     self.facts.python.members.push(PythonMember {
                         caller: caller.to_owned(),
-                        raw: text(node, self.source).to_owned(),
+                        raw,
                         attr: member.to_owned(),
                         receiver: ty,
                         line: node.start_position().row + 1,
                         property,
+                        class_receiver: self
+                            .frames
+                            .last()
+                            .and_then(|frame| frame.class_receiver.as_deref())
+                            == Some(text(receiver, self.source)),
                     });
                 }
             }

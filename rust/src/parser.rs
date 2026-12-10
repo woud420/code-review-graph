@@ -27,6 +27,31 @@ use crate::model::ParsedFile;
 
 mod python;
 
+pub(crate) fn reference_name(name: &str) -> bool {
+    if name.chars().nth(1).is_none()
+        || matches!(
+            name,
+            "true"
+                | "false"
+                | "null"
+                | "undefined"
+                | "None"
+                | "True"
+                | "False"
+                | "self"
+                | "this"
+                | "cls"
+                | "super"
+        )
+    {
+        return false;
+    }
+    // Python's isupper() allows uncased characters alongside uppercase letters.
+    name.chars().any(char::is_lowercase)
+        || !name.chars().any(char::is_uppercase)
+        || name.to_uppercase() != name
+}
+
 fn test_function(name: &str, test_file: bool) -> bool {
     name.starts_with("test_")
         || name.starts_with("Test")

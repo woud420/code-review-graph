@@ -93,10 +93,10 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
     let db = store::open(&db_path)?;
     let no_change = !result.full && result.files_parsed == 0;
     let mut report = if result.full {
-        json!({"files_parsed":result.files_parsed,"stale_files_removed":result.files_deleted,"total_nodes":result.nodes,"total_edges":result.edges,"errors":[]})
+        json!({"files_parsed":result.files_parsed,"stale_files_removed":result.files_deleted,"total_nodes":result.nodes,"total_edges":result.emitted_edges,"errors":[]})
     } else {
         let mut value = json!({"files_updated":result.files_parsed,"total_nodes":result.updated_nodes,
-            "total_edges":result.updated_edges,"changed_files":result.changed_files,"dependent_files":result.dependent_files,"stale_files_removed":result.files_deleted});
+            "total_edges":result.emitted_edges,"changed_files":result.changed_files,"dependent_files":result.dependent_files,"stale_files_removed":result.files_deleted});
         if no_change {
             value["flow_entry_point_qns"] = json!([]);
         }
@@ -153,11 +153,11 @@ pub fn run(root: &Path, args: &Value) -> Result<Value> {
     report["build_type"] = if result.full { "full" } else { "incremental" }.into();
     report["base_resolved"] = json!(result.base);
     report["summary"]=if result.full {
-        format!("Full build complete: parsed {} files, created {} nodes and {} edges.",result.files_parsed,result.nodes,result.edges)
+        format!("Full build complete: parsed {} files, created {} nodes and {} edges.",result.files_parsed,result.nodes,result.emitted_edges)
     } else if no_change && result.freshness_advanced {"No changes detected. Graph is up to date.".into()}
     else if no_change {"No graph changes detected. Freshness metadata was not advanced.".into()}
     else {format!("Incremental update: {} files re-parsed, {} nodes and {} edges updated. Changed: {}. Dependents also updated: {}.",
-        result.files_parsed,result.updated_nodes,result.updated_edges,wire::value_repr(&report["changed_files"]),wire::value_repr(&report["dependent_files"]))}.into();
+        result.files_parsed,result.updated_nodes,result.emitted_edges,wire::value_repr(&report["changed_files"]),wire::value_repr(&report["dependent_files"]))}.into();
     report["postprocess_level"] = match result.effective_level {
         Level::None => "none",
         Level::Minimal => "minimal",

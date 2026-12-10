@@ -25,7 +25,7 @@ pub(super) fn walk(
     file: &mut ParsedFile,
     flake: bool,
     inside_inputs: bool,
-    in_binding: bool,
+    binding_depth: usize,
 ) {
     if n.kind() == "binding"
         && let (Some(attrs), Some(rhs)) = (
@@ -56,18 +56,21 @@ pub(super) fn walk(
                 file,
                 flake,
                 inside_inputs || (flake && parts == ["inputs"]),
-                true,
+                binding_depth + 1,
             );
             return;
         }
     }
-    if in_binding
+    if binding_depth > 0
         && n.kind() == "apply_expression"
         && let Some(target) = imported(n, s)
     {
-        edge(file, n, "IMPORTS_FROM", "<module>", &target);
+        // Each enclosing binding scans its entire RHS for imports.
+        for _ in 0..binding_depth {
+            edge(file, n, "IMPORTS_FROM", "<module>", &target);
+        }
     }
     for c in children(n) {
-        walk(c, s, file, flake, inside_inputs, in_binding);
+        walk(c, s, file, flake, inside_inputs, binding_depth);
     }
 }

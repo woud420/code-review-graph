@@ -58,11 +58,14 @@ impl ExtraEdges {
                 }
                 "import_statement" | "import_from_statement" => {
                     let module = field(node, "module_name", source);
+                    let mut submodules = BTreeSet::new();
                     let mut c = node.walk();
                     for entry in node.children_by_field_name("name", &mut c) {
                         let name = field(entry, "name", source).unwrap_or(text(entry, source));
                         let local = field(entry, "alias", source).unwrap_or(name);
-                        if let Some(module) = module {
+                        if let Some(module) = module
+                            && submodules.insert(name)
+                        {
                             let separator = if module.ends_with('.') { "" } else { "." };
                             facts
                                 .submodule_imports
@@ -92,23 +95,7 @@ impl ExtraEdges {
                             })) =>
                 {
                     let name = text(node, source);
-                    if name.chars().count() > 1
-                        && name.chars().any(|c| c.is_lowercase())
-                        && !matches!(
-                            name,
-                            "true"
-                                | "false"
-                                | "null"
-                                | "undefined"
-                                | "self"
-                                | "this"
-                                | "cls"
-                                | "super"
-                                | "None"
-                                | "True"
-                                | "False"
-                        )
-                    {
+                    if crate::parser::reference_name(name) {
                         facts.references.push((owner, name.to_owned(), line));
                     }
                 }

@@ -16,10 +16,11 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 8 } else { 7 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 10 } else { 9 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
+    occurrences INTEGER NOT NULL, property_read INTEGER NOT NULL,
     PRIMARY KEY(source_file,source,raw_target,target_file,target,line))";
 const MODULE: &str = "<module>";
 const JS_EXTENSIONS: &[&str] = &["ts", "tsx", "mts", "cts", "js", "jsx", "mjs", "cjs"];
@@ -51,7 +52,7 @@ fn validate(conn: &Connection) -> Result<()> {
         "this is not a code-review-graph-rs database"
     );
     ensure!(
-        (1..=SCHEMA_VERSION).contains(&version),
+        (1..=SCHEMA_VERSION).contains(&version) && (version != 8 || cfg!(crg_full_grammars)),
         "unsupported Rust graph schema {version}"
     );
     Ok(())
@@ -145,7 +146,8 @@ impl Graph {
             "this graph belongs to a different repository; run build to replace it"
         );
         let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        if version == 1 {
+        if version != SCHEMA_VERSION {
+            tx.execute_batch("DROP TABLE IF EXISTS call_sites")?;
             tx.execute_batch(CALL_SITES)?;
         }
         let rebuild = rebuild || version != SCHEMA_VERSION;
@@ -639,7 +641,11 @@ impl Resolver {
         resolved
     }
 
-    fn python_member(&self, file: &str, member: &crate::model::PythonMember) -> Option<Target> {
+    fn python_member(
+        &self,
+        file: &str,
+        member: &crate::model::PythonMember,
+    ) -> Option<(Target, bool)> {
         use crate::model::PythonType;
         let class = match &member.receiver {
             PythonType::Builtin => return None,
@@ -682,13 +688,13 @@ impl Resolver {
             let module = &self.modules[&path];
             let method = format!("{class}.{}", member.attr);
             if let Some(def) = module.facts.python.definitions.get(&method) {
-                if !member.property
-                    || def
+                let property = !member.class_receiver
+                    && def
                         .modifiers
                         .as_deref()
-                        .is_some_and(|m| m.split(',').any(|v| v == "property"))
-                {
-                    return Some((path, method));
+                        .is_some_and(|m| m.split(',').any(|v| v == "property"));
+                if !member.property || property {
+                    return Some(((path, method), property));
                 }
                 return None;
             }
@@ -977,25 +983,59 @@ fn resolve_graph(tx: &Transaction<'_>) -> Result<()> {
     tx.execute("DELETE FROM calls", [])?;
     tx.execute("DELETE FROM call_sites", [])?;
     let mut edges = tx.prepare_cached("INSERT OR IGNORE INTO calls VALUES(?,?,?,?,?)")?;
-    let mut sites = tx.prepare_cached("INSERT OR IGNORE INTO call_sites VALUES(?,?,?,?,?,?)")?;
+    let mut sites = tx.prepare_cached(
+        "INSERT INTO call_sites VALUES(?,?,?,?,?,?,?,?)
+         ON CONFLICT(source_file,source,raw_target,target_file,target,line)
+         DO UPDATE SET occurrences=occurrences+excluded.occurrences,
+                       property_read=property_read OR excluded.property_read",
+    )?;
     for (file, module) in &resolver.modules {
-        let mut add = |caller: &str, raw: &str, target: Target, line: usize| -> Result<()> {
+        let mut add = |caller: &str,
+                       raw: &str,
+                       target: Target,
+                       line: usize,
+                       occurrences: i64,
+                       property_read: bool|
+         -> Result<()> {
             let line = i64::try_from(line)?;
             edges.execute(params![file, caller, target.0, target.1, line])?;
-            sites.execute(params![file, caller, raw, target.0, target.1, line])?;
+            sites.execute(params![
+                file,
+                caller,
+                raw,
+                target.0,
+                target.1,
+                line,
+                occurrences,
+                property_read
+            ])?;
             Ok(())
         };
+        let mut unbound = HashMap::new();
         for call in &module.facts.calls {
-            if call.caller != MODULE && module.symbol_counts.get(&call.caller) != Some(&1) {
-                continue;
-            }
-            if let Some(target) = resolver.resolve(file, &call.caller, &call.callee, call.line) {
-                add(&call.caller, &call.callee, target, call.line)?;
+            if (call.caller == MODULE || module.symbol_counts.get(&call.caller) == Some(&1))
+                && let Some(target) = resolver.resolve(file, &call.caller, &call.callee, call.line)
+            {
+                add(&call.caller, &call.callee, target, call.line, 1, false)?;
+            } else if !module.facts.python.members.is_empty() {
+                *unbound
+                    .entry((call.caller.as_str(), call.callee.as_str(), call.line))
+                    .or_insert(0) += 1i64;
             }
         }
         for member in &module.facts.python.members {
-            if let Some(target) = resolver.python_member(file, member) {
-                add(&member.caller, &member.raw, target, member.line)?;
+            if let Some((target, getter)) = resolver.python_member(file, member) {
+                // Any resolved alias suppresses the canonical writer's fallback for this raw key.
+                let key = (member.caller.as_str(), member.raw.as_str(), member.line);
+                let occurrences = unbound.remove(&key).unwrap_or(0) + i64::from(getter);
+                add(
+                    &member.caller,
+                    &member.raw,
+                    target,
+                    member.line,
+                    occurrences,
+                    getter,
+                )?;
             }
         }
     }

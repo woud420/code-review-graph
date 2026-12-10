@@ -54,7 +54,7 @@ pub(super) fn materialize(
             },
         )?;
     }
-    let mut save=tx.prepare_cached("INSERT OR IGNORE INTO imported(kind,source,target,path,line,resolution,extra) VALUES(?,?,?,?,?,?,?)")?;
+    let mut save=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra) VALUES(?,?,?,?,?,?,?) ON CONFLICT(kind,source,target,path,line) DO UPDATE SET occurrences=occurrences+1")?;
     for e in &yaml.edges {
         let source = qualified(path, &e.source);
         let target = if e.local {

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from build_counts import read_build_counts
 from differential import git
 
 
@@ -69,6 +70,7 @@ def compare_package(upstream, native, env, reference):
             observations = []
             graphs = []
             resolutions = []
+            counts = []
             for label, cmd, settings in implementations:
                 data = base / label
                 run = subprocess.run(
@@ -79,9 +81,16 @@ def compare_package(upstream, native, env, reference):
                 assert run.returncode == 0, (run.stdout, run.stderr)
                 observations.append(labels(data / "graph.db", repo))
                 graphs.append(call_rows(data / "graph.db"))
+                if args[0] == "build":
+                    counts.append(read_build_counts(run.stdout, data / "graph.db"))
                 resolutions.append([line for line in run.stderr.splitlines()
                                     if "evidence-backed bare" in line])
             check_labels(*observations)
+            if counts:
+                _, emitted, stored = counts[0]
+                assert emitted > stored, ("package no longer exercises duplicate edges", counts[0])
+                assert counts[0] == counts[1], (args, "emitted and stored edge counts", counts)
+                print(f"Build reported {emitted} emitted edges and stored {stored}.", flush=True)
             assert resolutions[0] == resolutions[1], (args, resolutions)
             expected, actual = graphs
             missing, extra = expected - actual, actual - expected

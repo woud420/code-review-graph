@@ -15,6 +15,53 @@ from mcp_contract import WireClient
 from public_parity import FILES, pinned_reference
 
 
+REPEATED_CALLS = """class Left:
+    def run(self): pass
+
+    @property
+    def score(self): return 1
+
+    def read(self): return self.score, self.score
+
+class Right:
+    def run(self): pass
+
+def regular(a: Left):
+    a.run(), a.run(), a.run()
+
+def test_repeat(a: Left):
+    a.run(), a.run()
+
+def test_distinct(a: Left, b: Right):
+    a.run(), b.run()
+"""
+
+
+def setup_build_repo(root):
+    new_repo(root, FILES | {"repeated.py": REPEATED_CALLS})
+
+
+def stored_counts(db, repo):
+    fixture = str(repo / "repeated.py")
+    calls = db.execute(
+        "SELECT kind,source_qualified,target_qualified,json_extract(extra,'$.python_property_read') FROM edges "
+        "WHERE file_path=? AND kind IN ('CALLS','TESTED_BY')", (fixture,),
+    ).fetchall()
+    expected = [
+        ("CALLS", "Left.read", "Left.score", 1),
+        ("CALLS", "regular", "Left.run", None),
+        ("CALLS", "test_repeat", "Left.run", None),
+        ("TESTED_BY", "Left.run", "test_repeat", None),
+        ("CALLS", "test_distinct", "Left.run", None),
+        ("CALLS", "test_distinct", "Right.run", None),
+        ("TESTED_BY", "Left.run", "test_distinct", None),
+        ("TESTED_BY", "Right.run", "test_distinct", None),
+    ]
+    assert sorted(calls) == sorted((kind, f"{fixture}::{source}", f"{fixture}::{target}", prop)
+                                   for kind, source, target, prop in expected), calls
+    return db.execute("SELECT count(*),sum(file_path=?) FROM edges", (fixture,)).fetchone()
+
+
 def run(server, repo, env):
     client = WireClient(server+["serve","--repo",str(repo)],repo,env)
     results={}
@@ -24,7 +71,13 @@ def run(server, repo, env):
         client.send({"method":"notifications/initialized"})
         for name, args in [("raw build",{"full_rebuild":True,"postprocess":"none"}),
                            ("raw no-op",{"postprocess":"none"}),("full build",{"full_rebuild":True}),
-                           ("minimal no-op",{}),("changed",{"postprocess":"minimal"})]:
+                           ("minimal no-op",{}),("repeated edit",{"postprocess":"minimal"}),
+                           ("repeated no-op",{"postprocess":"minimal"}),
+                           ("changed",{"postprocess":"minimal"})]:
+            if name == "repeated edit":
+                (repo / "repeated.py").write_text(REPEATED_CALLS.replace(
+                    "return self.score, self.score", "return self.score, self.score, self.score"))
+                git(repo, "commit", "-qam", "read property three times")
             if name=="changed":
                 (repo/"lib.ts").write_text(FILES["lib.ts"].replace("target","renamed"))
                 git(repo,"commit","-qam","rename")
@@ -42,6 +95,17 @@ def run(server, repo, env):
             assert graph["age_seconds"]>=0
             with sqlite3.connect(repo/".code-review-graph/graph.db") as db:
                 assert graph["updated_at"]==db.execute("SELECT value FROM metadata WHERE key='last_updated'").fetchone()[0]
+                if args.get("full_rebuild"):
+                    baseline = stored_counts(db, repo)
+                    # Two regular calls, one property read and both sides of the test call repeat.
+                    assert value["total_edges"] == baseline[0] + 5, (value["total_edges"], baseline)
+                elif name in ("repeated edit", "repeated no-op"):
+                    assert stored_counts(db, repo) == baseline
+                    if name == "repeated edit":
+                        assert value["files_updated"] == 1 and value["changed_files"] == ["repeated.py"], value
+                        assert value["total_edges"] == baseline[1] + 6, (value["total_edges"], baseline)
+                    else:
+                        assert value["files_updated"] == value["total_edges"] == 0, value
             graph["updated_at"]="verified database write time"
             graph["age_seconds"]="measured age"
             results[name]=value
@@ -61,7 +125,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="crg-build-tool-") as tmp:
         tmp=Path(tmp).resolve()
         root=tmp/"fixture"
-        new_repo(root,FILES)
+        setup_build_repo(root)
         shutil.copytree(root,tmp/"pristine")
         env={k:v for k,v in os.environ.items() if not k.startswith(("CRG_","PYTHON"))}
         env.update(CRG_SERIAL_PARSE="1",CRG_HOME=str(tmp/"registry"),PYTHONDONTWRITEBYTECODE="1",

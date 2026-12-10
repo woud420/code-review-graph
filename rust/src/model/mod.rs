@@ -87,6 +87,8 @@ pub struct PythonMember {
     pub attr: String,
     pub receiver: PythonType,
     pub property: bool,
+    #[serde(default)]
+    pub class_receiver: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

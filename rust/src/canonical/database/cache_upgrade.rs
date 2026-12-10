@@ -6,9 +6,9 @@ use std::fs;
 
 #[test]
 fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Result<()> {
-    let mut versions = vec![("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6)];
+    let mut versions = vec![("1", 1), ("1", 2), ("2", 3), ("3", 4), ("4", 6), ("5", 7)];
     if cfg!(crg_full_grammars) {
-        versions.push(("5", 7));
+        versions.push(("6", 8));
     }
     for (index_version, legacy_cache) in versions {
         let temp = tempfile::tempdir()?;
@@ -16,7 +16,7 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         let db = root.join(".code-review-graph/graph.db");
         let cache = db.with_extension("rust-cache");
         let source = root.join("example.py");
-        let program = "def process(): pass\ndef main(): process()\n";
+        let program = "def process(): pass\ndef main(): process(); process()\n";
         fs::write(&source, program)?;
         index(&root, &db, true, Level::Full, false)?;
         let canonical = Connection::open(&db)?;
@@ -30,6 +30,9 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         private.execute("DELETE FROM calls", [])?;
         if legacy_cache == 1 {
             private.execute("DROP TABLE call_sites", [])?;
+        } else {
+            private.execute("ALTER TABLE call_sites DROP COLUMN property_read", [])?;
+            private.execute("ALTER TABLE call_sites DROP COLUMN occurrences", [])?;
         }
         private.pragma_update(None, "user_version", legacy_cache)?;
         fs::write(&source, b"\xff")?;
@@ -54,6 +57,14 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
             crate::graph::SCHEMA_VERSION
         );
         assert_eq!(
+            private.query_row(
+                "SELECT occurrences FROM call_sites WHERE raw_target='process'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert_eq!(
             Graph::open_existing(&cache)?.callees("example.py::main")?[0].name,
             "process"
         );
@@ -70,6 +81,40 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
             0
         );
     }
+    Ok(())
+}
+
+#[test]
+#[cfg(not(crg_full_grammars))]
+fn compact_build_preserves_a_legacy_full_index() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path().canonicalize()?;
+    let db = root.join(".code-review-graph/graph.db");
+    fs::write(root.join("example.py"), "def target(): pass\n")?;
+    index(&root, &db, true, Level::Full, false)?;
+    let canonical = Connection::open(&db)?;
+    let cache = db.with_extension("rust-cache");
+    let private = Connection::open(&cache)?;
+    canonical.execute(
+        "UPDATE metadata SET value='6' WHERE key='rust_index_version'",
+        [],
+    )?;
+    private.execute("ALTER TABLE call_sites DROP COLUMN property_read", [])?;
+    private.execute("ALTER TABLE call_sites DROP COLUMN occurrences", [])?;
+    private.pragma_update(None, "user_version", 8)?;
+    let Err(error) = index(&root, &db, false, Level::Full, false) else {
+        panic!("a compact build must reject a full index");
+    };
+    assert!(error.to_string().contains("requires the full grammar pack"));
+    assert!(Graph::open(&cache).is_err());
+    assert_eq!(
+        private.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+        8
+    );
+    assert_eq!(
+        crate::canonical::metadata(&canonical, "rust_index_version")?.as_deref(),
+        Some("6")
+    );
     Ok(())
 }
 

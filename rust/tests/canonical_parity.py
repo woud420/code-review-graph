@@ -13,11 +13,11 @@ import json
 import os
 from pathlib import Path
 import sqlite3
-import subprocess
 import sys
 import tempfile
 
 from differential import new_repo, verify_source
+from build_counts import compare_member_occurrences, fixture_build_counts
 
 
 QUERIES = {
@@ -92,6 +92,7 @@ def main():
         root = directory / "source"
         new_repo(root, files)
         graphs = []
+        counts = {}
         env = {key: val for key, val in os.environ.items() if not key.startswith(("CRG_", "PYTHON", "FASTMCP_"))}
         env.update(CRG_SERIAL_PARSE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
                    CRG_HOME=str(directory / "registry"))
@@ -101,8 +102,7 @@ def main():
             options = dict(env, CRG_DATA_DIR=str(data))
             if name == "python":
                 options["PYTHONPATH"] = str(source)
-            subprocess.run([*command, "build", "--quiet", "--repo", str(root)], cwd=root,
-                           env=options, check=True, timeout=600)
+            counts[name] = fixture_build_counts(command, root, options, data / "graph.db", include_raw=args.fixtures)
             graphs.append(read_graph(data / "graph.db", root))
     reference, candidate = graphs
     report = {}
@@ -116,6 +116,12 @@ def main():
               f" {missing.total()} missing, {extra.total()} extra")
     if args.report:
         args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    for phase in counts["python"]:
+        print(f"{phase} build edges (emitted, stored): Python {counts['python'][phase]}, Rust {counts['rust'][phase]}")
+    if counts["python"] != counts["rust"]:
+        return 1
+    if args.fixtures:
+        compare_member_occurrences(source, args.binary, env)
     return int(any(row["missing"] or row["extra"] for row in report.values()))
 
 

@@ -145,7 +145,7 @@ pub(super) fn parse(language: &str, path: &Path, source: &str) -> Result<ParsedF
             &mut file,
             path.file_name().is_some_and(|v| v == "flake.nix"),
             false,
-            false,
+            0,
         ),
         "zig" => zig::walk(root, source, &mut file, "", "<module>"),
         _ => unreachable!(),

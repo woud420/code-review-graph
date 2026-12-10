@@ -451,7 +451,8 @@ impl<'s> Extractor<'s> {
                     }
                 }
                 "identifier" | "shorthand_property_identifier" | "type_identifier"
-                    if is_value_or_type_reference(node) =>
+                    if is_value_or_type_reference(node)
+                        && super::reference_name(self.text(node)) =>
                 {
                     self.file.typescript.references.push((
                         caller.clone(),
@@ -573,6 +574,29 @@ fn function_kind(name: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn value_and_type_references_keep_repetitions_and_skip_short_or_uppercase_names() {
+        let file = parse_typescript(
+            Path::new("use.ts"),
+            "import { handler, Input, X, API, self, 回调 } from './api';\n\
+             function run(value: Input, x: X) {\n\
+                 consume(handler, handler, X, API, self, 回调);\n\
+             }",
+        )
+        .unwrap();
+        let mut references = file.typescript.references;
+        references.sort();
+        assert_eq!(
+            references,
+            [
+                ("run".into(), "Input".into(), 2),
+                ("run".into(), "handler".into(), 3),
+                ("run".into(), "handler".into(), 3),
+                ("run".into(), "回调".into(), 3),
+            ],
+        );
+    }
 
     #[test]
     fn preserves_module_bindings_for_named_default_namespace_and_reexports() {
