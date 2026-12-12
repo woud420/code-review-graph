@@ -12,86 +12,88 @@ struct Hop {
 }
 
 fn next(conn: &Connection, source: &str, include_guesses: bool) -> Result<Vec<Hop>> {
-    let Some(source_node) = nodes(conn, "qualified_name=?1", source)?.pop() else {
-        return Ok(Vec::new());
-    };
+    // The stable hop sort uses kind priority and insertion order to break ties.
+    let mut statement = conn.prepare_cached(
+        "WITH allowed(kind, priority) AS (VALUES
+             ('CALLS', 0), ('REFERENCES', 1), ('INHERITS', 2),
+             ('IMPLEMENTS', 3), ('IMPORTS_FROM', 4), ('CONTAINS', 5)
+         )
+         SELECT e.*, src.language AS source_language, dst.id IS NOT NULL AS direct
+         FROM allowed JOIN edges e ON e.kind = allowed.kind
+         JOIN nodes src ON src.qualified_name = e.source_qualified
+         LEFT JOIN nodes dst ON dst.qualified_name = e.target_qualified
+         WHERE e.source_qualified = ?1
+         ORDER BY allowed.priority, e.id",
+    )?;
+    let mut rows = statement.query([source])?;
     let mut hops = Vec::new();
-    for kind in [
-        "CALLS",
-        "REFERENCES",
-        "INHERITS",
-        "IMPLEMENTS",
-        "IMPORTS_FROM",
-        "CONTAINS",
-    ] {
-        for e in read_edges(conn, false, source, kind)? {
-            if kind == "IMPORTS_FROM" && e.extra["import_context"] == "type_only" {
-                continue;
-            }
-            if !nodes(conn, "qualified_name=?1", &e.target)?.is_empty() {
-                hops.push(Hop {
-                    from: source.to_owned(),
-                    to: e.target,
-                    rank: 0,
-                    edge: e.wire,
-                });
-                continue;
-            }
-            if !include_guesses || matches!(kind, "IMPORTS_FROM" | "CONTAINS") {
-                continue;
-            }
-            let mut candidates = Vec::new();
-            let mut supplied = false;
-            for prefix in ["ambiguous", "unresolved"] {
-                if let Some(list) = e.extra[format!("{prefix}_targets")].as_array() {
-                    supplied = true;
-                    if list.len() <= 10
-                        && e.extra[format!("{prefix}_target_count")]
-                            .as_u64()
-                            .unwrap_or(0)
-                            <= 10
-                    {
-                        for name in list.iter().filter_map(Value::as_str) {
-                            candidates.extend(nodes(
-                                conn,
-                                "qualified_name=?1 AND is_test=0",
-                                name,
-                            )?);
-                        }
+    while let Some(row) = rows.next()? {
+        let direct: bool = row.get("direct")?;
+        if !direct && !include_guesses {
+            continue;
+        }
+        let e = edge(row)?;
+        let kind = text(&e.wire, "kind");
+        if kind == "IMPORTS_FROM" && e.extra["import_context"] == "type_only" {
+            continue;
+        }
+        if direct {
+            hops.push(Hop {
+                from: e.source,
+                to: e.target,
+                rank: 0,
+                edge: e.wire,
+            });
+            continue;
+        }
+        if matches!(kind, "IMPORTS_FROM" | "CONTAINS") {
+            continue;
+        }
+        let mut candidates = Vec::new();
+        let mut supplied = false;
+        for prefix in ["ambiguous", "unresolved"] {
+            if let Some(list) = e.extra[format!("{prefix}_targets")].as_array() {
+                supplied = true;
+                if list.len() <= 10
+                    && e.extra[format!("{prefix}_target_count")]
+                        .as_u64()
+                        .unwrap_or(0)
+                        <= 10
+                {
+                    for name in list.iter().filter_map(Value::as_str) {
+                        candidates.extend(nodes(conn, "qualified_name=?1 AND is_test=0", name)?);
                     }
-                    break;
                 }
+                break;
             }
-            if !supplied
-                && !e.target.contains("::")
-                && !terms::BUILTINS.contains(&e.target.as_str())
-            {
-                candidates = nodes(conn, "name=?1 AND kind!='File' AND is_test=0", &e.target)?
-                    .into_iter()
-                    .filter(|n| {
-                        relationships::compatible(
-                            text(&source_node, "language"),
-                            text(n, "language"),
-                        ) && relationships::receiver_admits(&e.extra, n)
-                    })
-                    .collect();
-            }
-            if candidates.len() > 10 {
-                continue;
-            }
-            let rank = if !supplied && candidates.len() == 1 {
-                1
-            } else {
-                2
-            };
-            for node in candidates {
-                hops.push(Hop {
-                    from: source.to_owned(),
-                    to: text(&node, "qualified_name").to_owned(),
-                    rank,
-                    edge: e.wire.clone(),
-                });
-            }
+        }
+        if !supplied && !e.target.contains("::") && !terms::BUILTINS.contains(&e.target.as_str()) {
+            let language = row
+                .get::<_, Option<String>>("source_language")?
+                .unwrap_or_default();
+            candidates = nodes(conn, "name=?1 AND kind!='File' AND is_test=0", &e.target)?
+                .into_iter()
+                .filter(|n| {
+                    relationships::compatible(&language, text(n, "language"))
+                        && relationships::receiver_admits(&e.extra, n)
+                })
+                .collect();
+        }
+        if candidates.len() > 10 {
+            continue;
+        }
+        let rank = if !supplied && candidates.len() == 1 {
+            1
+        } else {
+            2
+        };
+        for node in candidates {
+            hops.push(Hop {
+                from: source.to_owned(),
+                to: text(&node, "qualified_name").to_owned(),
+                rank,
+                edge: e.wire.clone(),
+            });
         }
     }
     hops.sort_by(|a, b| {
@@ -255,4 +257,55 @@ pub(super) fn run(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn direct_hops_break_ties_by_kind_then_id() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../canonical/schema.sql"))?;
+        db.execute_batch(
+            r#"INSERT INTO nodes(kind,name,qualified_name,file_path,updated_at) VALUES
+               ('Function','start','start','app.ts',0), ('Function','end','end','app.ts',0);
+               INSERT INTO edges(id,kind,source_qualified,target_qualified,file_path,line,extra,updated_at) VALUES
+               (1,'REFERENCES','start','end','app.ts',5,'{}',0),
+               (2,'CALLS','start','end','app.ts',5,'{}',0),
+               (3,'CALLS','start','end','app.ts',5,'{}',0),
+               (4,'IMPORTS_FROM','start','end','app.ts',1,'{"import_context":"type_only"}',0),
+               (5,'TESTED_BY','start','end','app.ts',1,'{}',0),
+               (6,'CALLS','missing','end','app.ts',1,'{}',0);"#,
+        )?;
+        let hops = next(&db, "start", false)?;
+        let ids: Vec<_> = hops
+            .iter()
+            .map(|h| h.edge["id"].as_i64().unwrap())
+            .collect();
+        assert_eq!(ids, [2, 3, 1]);
+        assert!(next(&db, "missing", true)?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn unresolved_hops_keep_language_and_explicit_candidate_rules() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../canonical/schema.sql"))?;
+        db.execute_batch(
+            r#"INSERT INTO nodes(kind,name,qualified_name,file_path,language,updated_at) VALUES
+               ('Function','start','start','app.ts','typescript',0),
+               ('Function','render','ui.js::render','ui.js','javascript',0),
+               ('Function','render','ui.py::render','ui.py','python',0);
+               INSERT INTO edges(kind,source_qualified,target_qualified,file_path,extra,updated_at) VALUES
+               ('CALLS','start','render','app.ts','{}',0),
+               ('CONTAINS','start','render','app.ts','{}',0),
+               ('REFERENCES','start','alias','app.ts','{"ambiguous_targets":["ui.py::render"]}',0);"#,
+        )?;
+        assert!(next(&db, "start", false)?.is_empty());
+        let hops = next(&db, "start", true)?;
+        let targets: Vec<_> = hops.iter().map(|h| (h.to.as_str(), h.rank)).collect();
+        assert_eq!(targets, [("ui.js::render", 1), ("ui.py::render", 2)]);
+        Ok(())
+    }
 }

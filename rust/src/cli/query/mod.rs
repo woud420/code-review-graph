@@ -49,7 +49,7 @@ pub fn node(row: &Row<'_>) -> rusqlite::Result<Value> {
 }
 
 fn nodes(conn: &Connection, condition: &str, arg: &str) -> Result<Vec<Value>> {
-    let mut statement = conn.prepare(&format!("SELECT * FROM nodes WHERE {condition}"))?;
+    let mut statement = conn.prepare_cached(&format!("SELECT * FROM nodes WHERE {condition}"))?;
     Ok(statement
         .query_map([arg], node)?
         .collect::<rusqlite::Result<_>>()?)
@@ -113,7 +113,7 @@ fn read_edges(conn: &Connection, incoming: bool, key: &str, kind: &str) -> Resul
     } else {
         "source_qualified"
     };
-    let mut stmt = conn.prepare(&format!(
+    let mut stmt = conn.prepare_cached(&format!(
         "SELECT * FROM edges WHERE {field}=?1 AND kind=?2 ORDER BY id"
     ))?;
     let rows = stmt.query_map([key, kind], edge)?;
