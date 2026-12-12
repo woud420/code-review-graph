@@ -1,4 +1,4 @@
-#[path = "extra_edges.rs"]
+mod docs;
 mod extra_edges;
 use super::imports::import_target;
 use std::collections::{BTreeMap, BTreeSet};
@@ -224,7 +224,7 @@ impl<'a> Source<'a> {
                     });
                     if let Some(name) = name {
                         let doc = match language {
-                            "python" => super::docs::python(node, source),
+                            "python" => docs::python(node, source),
                             "rust" => crate::parser::rust::doc(node, source),
                             _ => None,
                         };

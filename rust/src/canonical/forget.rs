@@ -224,14 +224,7 @@ pub fn run(
         let mut graph = Graph::open(Path::new(":memory:"))?;
         graph.sync_matching(root, true, |p| retained.contains(p))?;
         let staging = graph.connection();
-        let writer = Writer {
-            rust_modules: Default::default(),
-            hcl: super::hcl::Modules::load(root, staging)?,
-            root,
-            staging,
-            paths: &retained,
-            ts_paths: crate::tsconfig::TsPaths::load(root, retained.iter()),
-        };
+        let writer = Writer::new(root, staging, &retained)?;
         let returns = evidence::ReturnIndex::read(staging)?;
         for referrer in referrers {
             let abs = PathBuf::from(&referrer);

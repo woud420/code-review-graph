@@ -1,15 +1,16 @@
 mod csharp;
 pub mod database;
-mod docs;
 pub mod embeddings;
 mod enrichment;
 mod evidence;
 pub mod forget;
 mod hcl;
 mod imports;
+mod materialize;
 pub mod postprocess;
 mod python_imports;
 mod source;
+mod staging;
 mod yaml;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -20,10 +21,9 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
-use sha2::{Digest, Sha256};
 
 use crate::{graph::Graph, model::ParsedFile};
-use imports::{import_target, typescript};
+use imports::import_target;
 use source::{Declaration, Source};
 
 #[derive(Debug)]
@@ -447,41 +447,9 @@ pub fn index_sources(
             set_metadata(&tx, key, &value)?;
         }
     }
-    let staging = graph.connection();
-    let files: BTreeMap<String, (String, String)> = staging
-        .prepare(
-            "SELECT path,hash,facts FROM files
-            WHERE (path NOT GLOB '*.yaml' AND path NOT GLOB '*.yml')
-               OR length(json_extract(facts,'$.yaml.language')) > 0 ORDER BY path",
-        )?
-        .query_map([], |r| Ok((r.get(0)?, (r.get(1)?, r.get(2)?))))?
-        .collect::<rusqlite::Result<_>>()?;
-    let paths: BTreeSet<_> = files.keys().cloned().collect();
-    let ts_paths = crate::tsconfig::TsPaths::load(&root, paths.iter());
-    let writer = Writer {
-        rust_modules: Default::default(),
-        hcl: hcl::Modules::load(&root, staging)?,
-        ts_paths,
-        staging,
-        root: &root,
-        paths: &paths,
-    };
-    let mut manifest = blake3::Hasher::new();
-    for (path, (hash, facts)) in &files {
-        manifest
-            .update(path.as_bytes())
-            .update(&[0])
-            .update(hash.as_bytes());
-        // A dbt project can change a model without changing its SQL source bytes.
-        if Path::new(path)
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(crate::parser::sql::supports)
-        {
-            manifest.update(blake3::hash(facts.as_bytes()).as_bytes());
-        }
-    }
-    let manifest = manifest.finalize().to_hex().to_string();
+    // Read the manifest and any subsequent facts from the same cache revision.
+    let staging = graph.connection().unchecked_transaction()?;
+    let manifest = staging::Manifest::read(&staging)?;
     let project_changes = projects.update_snapshot(&tx)?;
     let project_edit = project_changes.is_some()
         || explicit.as_ref().is_some_and(|paths| {
@@ -491,47 +459,33 @@ pub fn index_sources(
                     .is_some_and(|e| e.eq_ignore_ascii_case("csproj"))
             })
         });
-    let mut changed_files = Vec::new();
-    let mut dependent_files = Vec::new();
-    let mut communities_affected = false;
-    let mut hcl_counts = hcl::Counts::default();
-    let mut parsed = 0;
-    let mut deleted = 0;
-    let mut changed = false;
-    let mut scoped_calls_resolved = 0;
-    if full || metadata(&tx, "rust_source_manifest")?.as_deref() != Some(&manifest) {
-        (parsed, deleted, communities_affected, hcl_counts) = writer.apply(&tx, &files, full)?;
-        if !full {
-            for (output, sql) in [
-                (
-                    &mut changed_files,
-                    "SELECT file FROM original_changes ORDER BY file",
-                ),
-                (
-                    &mut dependent_files,
-                    "SELECT file FROM affected EXCEPT SELECT file FROM original_changes ORDER BY file",
-                ),
-            ] {
-                let mut stmt = tx.prepare(sql)?;
-                for row in stmt.query_map([], |r| r.get::<_, String>(0))? {
-                    output.push(
-                        Path::new(&row?)
-                            .strip_prefix(&root)?
-                            .to_string_lossy()
-                            .into_owned(),
-                    );
-                }
+    let applied =
+        if full || metadata(&tx, "rust_source_manifest")?.as_deref() != Some(&manifest.digest) {
+            let applied = manifest.apply(&tx, &staging, &root, full)?;
+            set_metadata(&tx, "rust_source_manifest", &manifest.digest)?;
+            set_metadata(&tx, "rust_index_version", INDEX_VERSION)?;
+            applied
+        } else {
+            if project_edit {
+                begin_edges(&tx)?;
             }
-        }
-        changed = full || parsed != 0 || deleted != 0;
-        set_metadata(&tx, "rust_source_manifest", &manifest)?;
-        set_metadata(&tx, "rust_index_version", INDEX_VERSION)?;
-    } else if project_edit {
-        begin_edges(&tx)?;
-    }
-    if changed || project_edit {
-        scoped_calls_resolved = csharp::rebind(&tx, staging, &root, full, project_edit)?;
-    }
+            staging::Applied::default()
+        };
+    let staging::Applied {
+        parsed,
+        deleted,
+        communities_affected,
+        hcl: hcl_counts,
+        mut changed_files,
+        dependent_files,
+    } = applied;
+    let changed = full || parsed != 0 || deleted != 0;
+    let scoped_calls_resolved = if changed || project_edit {
+        csharp::rebind(&tx, &staging, &root, full, project_edit)?
+    } else {
+        0
+    };
+    staging.commit()?;
     if !full {
         changed_files.extend(project_changes.into_iter().flatten());
     }
@@ -546,7 +500,7 @@ pub fn index_sources(
         ] {
             set_metadata(&tx, key, value)?;
         }
-        set_metadata(&tx, "verified_file_count", &files.len().to_string())?;
+        set_metadata(&tx, "verified_file_count", &manifest.len().to_string())?;
     }
     if !changed && authoritative && !matches!(&sources, Sources::Watching(..)) {
         tx.execute("INSERT OR REPLACE INTO metadata VALUES('last_updated',strftime('%Y-%m-%dT%H:%M:%S','now','localtime'))",[])?;
@@ -684,7 +638,7 @@ pub fn index_sources(
         updated_nodes,
         updated_edges,
         emitted_edges,
-        files: files.len() as i64,
+        files: manifest.len() as i64,
         nodes: tx.query_row("SELECT COUNT(*) FROM nodes", [], |r| r.get(0))?,
         edges: tx.query_row("SELECT COUNT(*) FROM edges", [], |r| r.get(0))?,
     };
@@ -856,637 +810,4 @@ fn replace_edges(tx: &Transaction) -> Result<()> {
             INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at)
                 SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec') FROM imported ORDER BY rowid")?;
     Ok(())
-}
-
-impl Writer<'_> {
-    fn apply(
-        &self,
-        tx: &Transaction<'_>,
-        files: &BTreeMap<String, (String, String)>,
-        full: bool,
-    ) -> Result<(usize, usize, bool, hcl::Counts)> {
-        begin_edges(tx)?;
-        let mut communities_affected = false;
-        let mut old = file_hashes(tx)?;
-        let mut digests = BTreeMap::new();
-        for (relative, (hash, facts)) in files {
-            let absolute = self.root.join(relative);
-            let path = absolute.to_str().context("non UTF-8 repository path")?;
-            let data = fs::read(&absolute)?;
-            ensure!(
-                blake3::hash(&data).to_hex().as_str() == hash,
-                "source changed while indexing: {relative}"
-            );
-            let sha = hex::encode(Sha256::digest(&data));
-            let unchanged = old.remove(path).as_ref() == Some(&sha);
-            let dbt_changed = if !full
-                && unchanged
-                && absolute
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(crate::parser::sql::supports)
-            {
-                let facts: ParsedFile = serde_json::from_str(facts)?;
-                let is_model = facts
-                    .sql
-                    .declarations
-                    .values()
-                    .any(|d| d.extra["sql_kind"] == "dbt_model");
-                let was_model = tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE file_path=? AND json_extract(extra,'$.sql_kind')='dbt_model')",[path], |r| r.get::<_,bool>(0))?;
-                is_model != was_model
-            } else {
-                false
-            };
-            if !unchanged || full || dbt_changed {
-                if !full && !communities_affected {
-                    communities_affected=tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE file_path=? AND community_id IS NOT NULL)",[path], |r|r.get(0))?;
-                }
-                tx.execute("INSERT INTO affected VALUES(?)", [path])?;
-            }
-            digests.insert(relative.as_str(), sha);
-        }
-        let deleted = old.len();
-        let remove_vectors = deleted > 0 && embeddings::has_table(tx)?;
-        for path in old.keys() {
-            if path.ends_with(".tf") || path.ends_with(".hcl") {
-                tx.execute(
-                    "DELETE FROM edges WHERE kind='REFERENCES' AND target_qualified IN
-                    (SELECT qualified_name FROM nodes WHERE file_path=?)",
-                    [path],
-                )?;
-            }
-            if remove_vectors {
-                tx.execute("DELETE FROM embeddings WHERE qualified_name IN(SELECT qualified_name FROM nodes WHERE file_path=?)",[path])?;
-            }
-            tx.execute("INSERT INTO affected VALUES(?)", [path])?;
-        }
-        tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected")?;
-        if !full {
-            typescript::dependents(tx)?;
-            tx.execute_batch("WITH RECURSIVE deps(file) AS (
-                SELECT file FROM original_changes WHERE file NOT IN (SELECT file FROM script_changes)
-                UNION SELECT e.file_path FROM edges e JOIN deps d ON e.target_qualified=d.file
-                   WHERE e.kind='IMPORTS_FROM'
-            ) INSERT OR IGNORE INTO affected SELECT file FROM deps")?;
-        }
-        if !full {
-            tx.execute_batch("INSERT OR IGNORE INTO affected
-                SELECT file_path FROM nodes WHERE kind='File' AND language IN ('typescript','tsx','javascript')
-                AND EXISTS(SELECT 1 FROM original_changes WHERE file LIKE '%/tsconfig.json' OR file LIKE '%/jsconfig.json')")?;
-        }
-        if !full {
-            tx.execute_batch("INSERT OR IGNORE INTO affected
-                SELECT e.file_path FROM original_changes c JOIN edges e INDEXED BY idx_edges_target_kind
-                  ON e.target_qualified >= c.file || '::' AND e.target_qualified < c.file || ':;'
-                WHERE lower(c.file) GLOB '*.java' AND e.kind='CALLS' AND
-                  (json_extract(e.extra,'$.aop_resolved')=1 OR json_extract(e.extra,'$.spring_event_resolved')=1)")?;
-            tx.execute_batch(
-                "INSERT OR IGNORE INTO affected SELECT DISTINCT e.file_path FROM edges e
-                JOIN nodes n ON n.qualified_name=e.file_path AND n.language='ruby'
-                WHERE EXISTS (SELECT 1 FROM original_changes WHERE file GLOB '*.rb')
-                  AND (e.kind='IMPORTS_FROM' OR json_extract(e.extra,'$.receiver_constant')=1)",
-            )?;
-        }
-        if !full {
-            postprocess::flow_changes::capture(tx, old.keys())?;
-        }
-        tx.execute(
-            "DELETE FROM nodes WHERE file_path IN (SELECT file FROM original_changes)",
-            [],
-        )?;
-        let mut affected: Vec<String> = tx
-            .prepare("SELECT file FROM affected ORDER BY file")?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        if affected.is_empty() {
-            return Ok((0, deleted, deleted > 0, hcl::Counts::default()));
-        }
-        if full
-            && !self
-                .root
-                .ancestors()
-                .any(|r| r.join(".git").exists() || r.join(".svn").exists())
-        {
-            crate::graph::discovery::order_unversioned(self.root, &mut affected)?;
-        }
-        let returns = evidence::ReturnIndex::read(self.staging)?;
-        for absolute in &affected {
-            let relative = Path::new(absolute)
-                .strip_prefix(self.root)?
-                .to_str()
-                .context("non UTF-8 repository path")?;
-            let Some((hash, facts)) = files.get(relative) else {
-                continue;
-            };
-            let data = fs::read(absolute)?;
-            ensure!(
-                blake3::hash(&data).to_hex().as_str() == hash,
-                "source changed while indexing: {relative}"
-            );
-            let facts: ParsedFile = serde_json::from_str(facts)?;
-            let source = Source::from_snapshot(Path::new(relative), &data, &facts)?;
-            self.materialize_file(tx, relative, &facts, &source, &digests[relative], &returns)?;
-        }
-        replace_edges(tx)?;
-        let hcl_counts = self.hcl.rebind(tx, full)?;
-        if !full {
-            postprocess::flow_changes::remap(tx)?;
-        }
-        for path in old.keys() {
-            tx.execute("DELETE FROM edges WHERE kind='IMPORTS_FROM' AND target_qualified=? AND json_extract(extra,'$.robot_setting')='resource'", [path])?;
-        }
-        Ok((
-            if full { files.len() } else { affected.len() },
-            deleted,
-            communities_affected || deleted > 0,
-            hcl_counts,
-        ))
-    }
-
-    fn materialize_file(
-        &self,
-        tx: &Transaction<'_>,
-        relative: &str,
-        facts: &ParsedFile,
-        source: &Source,
-        sha: &str,
-        returns: &evidence::ReturnIndex,
-    ) -> Result<()> {
-        let Self {
-            rust_modules,
-            hcl,
-            staging,
-            root,
-            paths,
-            ts_paths,
-        } = self;
-        let test_file = crate::model::test_file(relative, root.to_str());
-        let full_path = root.join(relative);
-        let path = full_path.to_str().context("non UTF-8 path")?;
-        if source.language == "hcl" {
-            hcl::declarations(tx, path, sha, source.lines, test_file, facts)?;
-            return hcl.edges(tx, path, &facts.hcl);
-        }
-        if source.language == "yaml" {
-            return yaml::materialize(tx, path, sha, source.lines, test_file, facts);
-        }
-        let notebook = facts.syntax.notebook.as_ref();
-        if notebook.is_some_and(|n| n.kernel.is_empty()) {
-            return Ok(());
-        }
-        write_node(
-            tx,
-            path,
-            notebook.map_or(source.language, |n| &n.kernel),
-            sha,
-            NodeRow {
-                test_file,
-                name: path,
-                qualified: path,
-                literal_symbol: None,
-                kind: "File",
-                parent: None,
-                start: 1,
-                end: notebook.map_or(source.lines, |n| n.lines),
-                declaration: None,
-                extra: Some(if !facts.syntax.file.is_null() {
-                    &facts.syntax.file
-                } else {
-                    &facts.json.file
-                }),
-            },
-        )?;
-        let qualify_symbol = |name: &str| {
-            if facts.syntax.custom_language.is_some() {
-                format!("{path}::{name}")
-            } else {
-                qualified(path, name)
-            }
-        };
-        for symbol in &facts.symbols {
-            let lexical = facts.syntax.custom_names.get(&symbol.name);
-            let qn = qualify_symbol(&symbol.name);
-            let identity = semantic_base(&symbol.name);
-            let (parent, name) = identity
-                .rsplit_once('.')
-                .map_or((None, identity), |(p, n)| (Some(p), n));
-            let json = facts.json.paths.get(&symbol.name);
-            let (parent, name) = if let Some(spelling) = lexical {
-                (spelling.parent.as_deref(), spelling.name.as_str())
-            } else if let Some(name) = facts.syntax.display_names.get(&symbol.name) {
-                (
-                    facts
-                        .syntax
-                        .containers
-                        .get(&symbol.name)
-                        .filter(|_| source.language == "vbnet")
-                        .map(String::as_str),
-                    name.as_str(),
-                )
-            } else if source.language == "nix" {
-                (None, identity)
-            } else if json.is_some() {
-                (None, symbol.name.strip_prefix("json:").unwrap_or(name))
-            } else {
-                (parent, name)
-            };
-            let cc = facts
-                .cfamily
-                .declarations
-                .iter()
-                .find(|d| d.identity == symbol.name && d.start == symbol.start_line);
-            let (parent, name) =
-                cc.map_or((parent, name), |d| (d.parent.as_deref(), d.name.as_str()));
-            let sql = facts.sql.declarations.get(&symbol.name);
-            let (parent, name) =
-                sql.map_or((parent, name), |d| (d.parent.as_deref(), d.name.as_str()));
-            let ruby = facts.ruby.names.get(&symbol.name);
-            let (parent, name) =
-                ruby.map_or((parent, name), |r| (r.parent.as_deref(), r.name.as_str()));
-            let syntax = facts.syntax.declarations.get(&symbol.name);
-            let syntax_decl = syntax.map(|d| Declaration {
-                params: d.params.clone(),
-                doc: d.doc.clone(),
-                decorators: d.decorators.clone(),
-                modifiers: d
-                    .modifiers
-                    .clone()
-                    .or_else(|| (!d.decorators.is_empty()).then(|| d.decorators.join(","))),
-                returns: d.returns.clone(),
-            });
-            let c_decl = cc.map(|d| Declaration {
-                params: d.params.clone(),
-                doc: d.doc.clone(),
-                ..Default::default()
-            });
-            let details = source
-                .declarations
-                .get(&(symbol.start_line, name.to_owned()));
-            let python = facts.python.definitions.get(&symbol.name);
-            let go = facts.go.declarations.get(&symbol.name);
-            let go_declaration = go.map(|d| Declaration {
-                params: d.params.clone(),
-                doc: d.doc.clone(),
-                ..Default::default()
-            });
-            let enriched = python.map(|d| Declaration {
-                params: d.params.clone(),
-                returns: d.returns.clone(),
-                modifiers: d.modifiers.clone(),
-                decorators: d.decorators.clone(),
-                doc: details.and_then(|s| s.doc.clone()),
-            });
-            write_node(
-                tx,
-                path,
-                notebook
-                    .and_then(|n| n.languages.get(&symbol.name))
-                    .map_or(source.language, String::as_str),
-                sha,
-                NodeRow {
-                    test_file,
-                    name,
-                    qualified: &qn,
-                    literal_symbol: lexical.map(|n| match &n.parent {
-                        Some(parent) => format!("{parent}.{}", n.name),
-                        None => n.name.clone(),
-                    }),
-                    kind: &symbol.kind,
-                    parent,
-                    start: symbol.start_line,
-                    end: symbol.end_line,
-                    declaration: c_decl
-                        .as_ref()
-                        .or(go_declaration.as_ref())
-                        .or(syntax_decl.as_ref())
-                        .or(enriched.as_ref())
-                        .or(details),
-                    extra: go
-                        .map(|d| &d.extra)
-                        .or_else(|| sql.map(|d| &d.extra))
-                        .or_else(|| syntax.map(|d| &d.extra))
-                        .or_else(|| json.map(|p| &p.extra))
-                        .or_else(|| facts.typescript.kinds.get(&symbol.name)),
-                },
-            )?;
-            let container = if let Some(r) = ruby {
-                Some(r.container.as_str())
-            } else if let Some(c) = cc {
-                c.container.as_deref()
-            } else {
-                facts
-                    .syntax
-                    .containers
-                    .get(&symbol.name)
-                    .map(String::as_str)
-                    .or_else(|| json.and_then(|p| p.parent.as_deref()))
-                    .or_else(|| {
-                        facts
-                            .typescript
-                            .containers
-                            .get(&symbol.name)
-                            .map(String::as_str)
-                    })
-                    .or(parent)
-            }
-            .filter(|p| {
-                !(symbol.kind == "Class"
-                    && (source.language == "python"
-                        || (source.language == "csharp"
-                            && syntax.and_then(|d| d.extra["csharp_namespace"].as_str())
-                                == Some(*p))))
-            })
-            .map(qualify_symbol)
-            .unwrap_or_else(|| path.to_owned());
-            if source.language != "rescript" || (parent.is_some() && symbol.kind != "Class") {
-                edge(
-                    tx,
-                    "CONTAINS",
-                    &container,
-                    &qn,
-                    path,
-                    symbol.start_line,
-                    None,
-                )?;
-            }
-            if let Some(d) = cc {
-                for base in &d.bases {
-                    edge(tx, "INHERITS", &qn, base, path, symbol.start_line, None)?;
-                }
-            }
-            if let Some(bases) = facts.typescript.bases.get(&symbol.name) {
-                for base in bases {
-                    edge(tx, "INHERITS", &qn, base, path, symbol.start_line, None)?;
-                }
-            }
-            if let Some(d) = go {
-                for base in &d.bases {
-                    edge(tx, "INHERITS", &qn, base, path, symbol.start_line, None)?;
-                }
-            }
-            if let Some(def) = python
-                && symbol.kind == "Class"
-            {
-                for base in &def.bases {
-                    edge(tx, "INHERITS", &qn, base, path, symbol.start_line, None)?;
-                }
-            }
-        }
-        for (line, module) in &facts.bash_imports {
-            let full = root.join(relative);
-            let path_from_caller = full.parent().unwrap_or(root).join(module);
-            let target = path_from_caller.canonicalize().ok().filter(|p| p.is_file());
-            import_edge(
-                tx,
-                path,
-                target.as_deref().and_then(Path::to_str).unwrap_or(module),
-                *line,
-                &serde_json::json!({}),
-                1,
-            )?;
-        }
-        for (form, module, line) in &facts.ruby.imports {
-            let (target, extra) =
-                crate::parser::ruby::imports::resolve(root, relative, form, module, paths);
-            import_edge(tx, path, &target, *line, &extra, 1)?;
-        }
-        for e in &facts.syntax.edges {
-            let reference = ((source.language == "vbnet"
-                && matches!(e.kind.as_str(), "IMPLEMENTS" | "INHERITS")
-                && e.extra.get("vbnet_unresolved").is_none())
-                || e.kind == "REFERENCES"
-                    && matches!(source.language, "julia" | "verilog")
-                    && facts.syntax.declarations.contains_key(&e.target))
-            .then(|| qualified(path, &e.target));
-            let robot = (source.language == "robot" && e.extra["robot_setting"] == "resource")
-                .then(|| crate::parser::extensions::robot::resource(&full_path, &e.target));
-            let snippet = (source.language == "liquid" && e.kind == "IMPORTS_FROM")
-                .then(|| {
-                    crate::parser::extensions::liquid::snippet(root, relative, &e.target, paths)
-                })
-                .flatten();
-            let relative_import = e.kind == "IMPORTS_FROM"
-                && (matches!(source.language, "nix" | "xslt" | "html")
-                    || (source.language == "zig" && e.target.ends_with(".zig")));
-            let local = relative_import
-                .then(|| full_path.parent()?.join(&e.target).canonicalize().ok())
-                .flatten()
-                .filter(|p| {
-                    p.is_file()
-                        && (source.language != "xslt"
-                            || p.strip_prefix(root)
-                                .ok()
-                                .and_then(Path::to_str)
-                                .is_some_and(|r| paths.contains(r)))
-                })
-                .map(|p| p.to_string_lossy().into_owned());
-            let php = (source.language == "php" && e.kind == "IMPORTS_FROM")
-                .then(|| {
-                    crate::parser::php::imports::local_file(root, relative, &e.target, |p| {
-                        paths.contains(p)
-                    })
-                })
-                .flatten()
-                .map(|f| root.join(f).to_string_lossy().into_owned());
-            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1")?
-                .execute(params![e.kind, qualified(path,&e.owner), robot.as_deref().or(snippet.as_deref()).or(php.as_deref()).or(local.as_deref()).or(reference.as_deref()).unwrap_or(&e.target), path, e.line as i64, e.extra.to_string()])?;
-        }
-        for (line, module) in &facts.cfamily.imports {
-            edge(tx, "IMPORTS_FROM", path, module, path, *line, None)?;
-        }
-        for (line, table) in &facts.sql.tables {
-            edge(tx, "IMPORTS_FROM", path, table, path, *line, None)?;
-        }
-        for (line, module) in &facts.go.imports {
-            let target = crate::parser::go::package_dir(root, relative, module, paths);
-            let extra = if target.is_some() {
-                serde_json::json!({"import_scope":"package"})
-            } else {
-                serde_json::json!({})
-            };
-            import_edge(
-                tx,
-                path,
-                target.as_deref().unwrap_or(module),
-                *line,
-                &extra,
-                1,
-            )?;
-        }
-        let script_targets = if typescript::script(source.language) {
-            self.script_import_targets(relative, facts)?
-        } else {
-            BTreeMap::new()
-        };
-        for (caller, name, line) in &facts.typescript.references {
-            let target = if facts
-                .symbols
-                .iter()
-                .any(|s| s.name == *name && !s.name.contains('.'))
-            {
-                qualified(path, name)
-            } else if let Some((_, target)) = script_targets.get(name) {
-                target.clone()
-            } else if let Some(binding) = facts.imports.iter().find(|b| b.local == *name) {
-                import_target(relative, &binding.module, source.language, paths)
-                    .or_else(|| ts_paths.resolve(relative, &binding.module, |p| paths.contains(p)))
-                    .map(|f| qualified(&root.join(f).to_string_lossy(), &binding.imported))
-                    .unwrap_or_else(|| name.clone())
-            } else {
-                continue;
-            };
-            edge(
-                tx,
-                "REFERENCES",
-                &qualified(path, caller),
-                &target,
-                path,
-                *line,
-                None,
-            )?;
-        }
-        let cargo = (source.language == "rust")
-            .then(|| imports::rust::Project::load(root, &full_path, rust_modules))
-            .flatten();
-        for ((line, module), &occurrences) in &source.imports {
-            let target = if source.language == "rust" {
-                cargo
-                    .as_ref()
-                    .and_then(|project| project.resolve(module))
-                    .map(|p| p.to_string_lossy().into_owned())
-            } else {
-                import_target(relative, module, source.language, paths)
-                    .or_else(|| ts_paths.resolve(relative, module, |p| paths.contains(p)))
-                    .map(|p| root.join(p).to_string_lossy().into_owned())
-            }
-            .unwrap_or_else(|| module.clone());
-            let extra = source
-                .import_details
-                .extra(root, relative, module, &target, *line, paths);
-            import_edge(tx, path, &target, *line, &extra, occurrences)?;
-        }
-        for (kind, from, to, line) in
-            source
-                .extra_edges
-                .rows(root, relative, facts, paths, cargo.as_ref())
-        {
-            if kind == "IMPORTS_FROM" {
-                let extra = source
-                    .import_details
-                    .extra(root, relative, "", &to, line, paths);
-                import_edge(tx, &from, &to, line, &extra, 1)?;
-            } else {
-                edge(tx, kind, &from, &to, path, line, None)?;
-            }
-        }
-        let evidence = evidence::CallEvidence::new(root, relative, facts, source, paths, returns);
-        let mut write_call=tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,resolution,extra,occurrences) VALUES('CALLS',?,?,?,?,?,?,?)
-            ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+excluded.occurrences")?;
-        let rust_target = |raw: &str| {
-            if source.language != "rust" {
-                return None;
-            }
-            source
-                .extra_edges
-                .rust_scoped(raw, cargo.as_ref(), path)
-                .or_else(|| source.extra_edges.rust_imported_call(raw, cargo.as_ref()))
-        };
-        let mut resolved = BTreeSet::new();
-        // Brief reviews expose the first callers and tests in parser order.
-        let mut stmt = staging.prepare_cached(
-            "SELECT source,raw_target,line,target_file,target,occurrences,property_read FROM call_sites WHERE source_file=? ORDER BY rowid",
-        )?;
-        let mut rows = stmt.query([relative])?;
-        while let Some(row) = rows.next()? {
-            // Oracle routine calls are stored as bare candidates and ranked during postprocessing.
-            if source.language == "sql" {
-                break;
-            }
-            let caller: String = row.get(0)?;
-            let raw: String = row.get(1)?;
-            let line = usize::try_from(row.get::<_, i64>(2)?)?;
-            let file: String = row.get(3)?;
-            let symbol: String = row.get(4)?;
-            let target = script_targets
-                .get(&raw)
-                .map(|(_, target)| target.clone())
-                .or_else(|| rust_target(&raw))
-                .unwrap_or_else(|| qualified(&root.join(&file).to_string_lossy(), &symbol));
-            let extra = if row.get::<_, bool>(6)? {
-                serde_json::json!({"python_property_read":true})
-            } else {
-                evidence.describe(&caller, &raw, line, Some((&file, &symbol)))
-            };
-            write_call.execute(params![
-                qualified(path, &caller),
-                target,
-                path,
-                line as i64,
-                "direct",
-                if extra.is_null() {
-                    "{}".into()
-                } else {
-                    extra.to_string()
-                },
-                row.get::<_, i64>(5)?
-            ])?;
-            resolved.insert((caller, raw, line));
-        }
-        for call in &facts.calls {
-            if !resolved.contains(&(call.caller.clone(), call.callee.clone(), call.line)) {
-                if let Some(target) = rust_target(&call.callee) {
-                    let extra = evidence.describe(&call.caller, &call.callee, call.line, None);
-                    write_call.execute(params![
-                        qualified(path, &call.caller),
-                        target,
-                        path,
-                        call.line as i64,
-                        "direct",
-                        if extra.is_null() {
-                            "{}".to_owned()
-                        } else {
-                            extra.to_string()
-                        },
-                        1
-                    ])?;
-                    continue;
-                }
-                let claim = script_targets
-                    .get(&call.callee)
-                    .cloned()
-                    .or_else(|| source.claimed_call(root, relative, call, facts, paths));
-                let bare = claim
-                    .as_ref()
-                    .map(|(name, _)| name.as_str())
-                    .unwrap_or_else(|| call.callee.rsplit('.').next().unwrap_or(&call.callee));
-                let mut extra = evidence.describe(&call.caller, &call.callee, call.line, None);
-                if let Some((_, target)) = &claim {
-                    extra["claimed_endpoint"] = serde_json::json!(target);
-                }
-                let bare = if facts.syntax.custom_language.is_some()
-                    || matches!(
-                        source.language,
-                        "xslt" | "r" | "rescript" | "notebook" | "powershell" | "vbnet" | "robot"
-                    ) {
-                    call.callee.as_str()
-                } else {
-                    extra["csharp_raw_target"].as_str().unwrap_or(bare)
-                };
-                write_call.execute(params![
-                    qualified(path, &call.caller),
-                    bare,
-                    path,
-                    call.line as i64,
-                    "unresolved",
-                    if extra.is_null() {
-                        "{}".into()
-                    } else {
-                        extra.to_string()
-                    },
-                    1
-                ])?;
-            }
-        }
-        Ok(())
-    }
 }
