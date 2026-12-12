@@ -120,6 +120,12 @@ def compare_review(servers, repo, commands, databases):
         datetime.fromisoformat(graph.pop("updated_at"))
         assert graph.pop("age_seconds") >= 0
     assert minimal[0] == minimal[1], minimal
+    projected = [request(s, "detect_changes_tool", base="HEAD~1", max_flows=2) for s in servers]
+    expected, actual = projected
+    assert expected["affected_flows_total"] == 65 and len(expected["affected_flows"]) == 2
+    assert expected["truncated"] and "2 of 65 flow(s) shown" in expected["summary"]
+    for key in ("affected_flows", "affected_flows_total", "summary", "truncated", "context_savings"):
+        assert expected[key] == actual[key], (key, expected[key], actual[key])
     print("Stored 30,464 edges; default context showed 100/197 changed nodes, 100/450 impacted nodes, 100/2,881 edges.")
 
 

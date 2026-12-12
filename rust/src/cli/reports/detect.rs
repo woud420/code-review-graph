@@ -5,6 +5,7 @@ mod render;
 #[cfg(feature = "tokenizer")]
 mod tokens;
 
+use super::affected::Projection;
 use super::review::risk;
 use super::*;
 use crate::cli::{changes, query::is_test};
@@ -36,38 +37,14 @@ fn names(list: &[Value], coverage: &str) -> String {
         .join(", ")
 }
 
-fn flows(conn: &Connection, root: &Path, files: &[String]) -> Result<Vec<Value>> {
-    let abs: Vec<_> = files.iter().map(|f| root.join(f)).collect();
-    let mut stmt=conn.prepare("SELECT * FROM flows WHERE id IN (SELECT m.flow_id FROM flow_memberships m JOIN nodes n ON n.id=m.node_id WHERE n.file_path IN(SELECT value FROM json_each(?1))) ORDER BY criticality DESC,id")?;
-    let mut out = Vec::new();
-    for flow in stmt.query_map([serde_json::to_string(&abs)?], flow_row)? {
-        let mut f = flow?;
-        let steps = flow_steps(conn, &f)?;
-        let created = f
-            .as_object_mut()
-            .unwrap()
-            .shift_remove("created_at")
-            .unwrap_or(Value::Null);
-        let updated = f
-            .as_object_mut()
-            .unwrap()
-            .shift_remove("updated_at")
-            .unwrap_or(Value::Null);
-        f["steps"] = json!(steps);
-        f["created_at"] = created;
-        f["updated_at"] = updated;
-        out.push(f);
-    }
-    Ok(out)
-}
-
 pub(super) fn analysis(
     conn: &Connection,
     root: &Path,
     files: &[String],
     base: Option<&str>,
     include_churn: bool,
-) -> Result<Value> {
+    projection: Projection,
+) -> Result<(Value, usize)> {
     let (counts, churn) = mapping::churn(root, include_churn);
     let mut unavailable = String::new();
     let diff = base
@@ -153,7 +130,15 @@ pub(super) fn analysis(
         .chain(&changes.removed)
         .filter_map(|n| n["risk_score"].as_f64())
         .fold(0.0, f64::max);
-    let affected = flows(conn, root, files)?;
+    let absolute: Vec<_> = files.iter().map(|f| root.join(f)).collect();
+    let expanded = matches!(projection, Projection::Full);
+    let (mut affected, flow_count) = affected::load(conn, &absolute, projection)?;
+    if expanded {
+        for flow in &mut affected {
+            let steps = flow_steps(conn, flow)?;
+            affected::attach_steps(flow, steps);
+        }
+    }
     let indirect = gaps.iter().filter(|g| g["coverage"] == "indirect").count();
     let uncovered = gaps.len() - indirect;
     let mut summary = vec![
@@ -200,7 +185,7 @@ pub(super) fn analysis(
             summary.push(format!("  - Removed but still used: {}", used.join("; ")));
         }
     }
-    summary.push(format!("  - {} affected flow(s)", affected.len()));
+    summary.push(format!("  - {flow_count} affected flow(s)"));
     let note = if indirect > 0 {
         format!(
             " ({uncovered} with no tested caller found, {indirect} reached only through a caller)"
@@ -254,9 +239,10 @@ pub(super) fn analysis(
     if churn == "unavailable" {
         summary.push(format!("  - Degraded: change-frequency risk unavailable (git history did not answer within {}s; set CRG_CHURN_TIMEOUT to raise the budget). Risk scores exclude the churn term.",std::env::var("CRG_CHURN_TIMEOUT").unwrap_or_else(|_|"5".into())));
     }
-    Ok(
+    Ok((
         json!({"summary":summary.join("\n"),"risk_score":score,"changed_functions":funcs,"changed_yaml_paths":yaml,"changed_json_paths":json_paths,"affected_flows":affected,"test_gaps":gaps,"test_gaps_total":gaps.len(),"test_gaps_uncovered":uncovered,"test_gaps_indirect":indirect,"removed_symbols":changes.removed,"removed_symbols_total":changes.removed.len(),"review_priorities":priorities,"functions_truncated":funcs_cut,"yaml_paths_truncated":yaml_cut,"json_paths_truncated":json_cut,"diff_ranges_unavailable":unavailable,"churn_status":churn}),
-    )
+        flow_count,
+    ))
 }
 
 fn print_panel(
@@ -303,7 +289,14 @@ pub(in crate::cli) fn update_brief(
     let _lock = code_review_graph_rs::canonical::lock_for_review(db)?;
     let conn = crate::cli::store::open(db)?;
     crate::cli::store::check_root(&conn, db, root)?;
-    let mut impact = analysis(&conn, root, &changed, Some(&brief_base), false)?;
+    let (mut impact, _) = analysis(
+        &conn,
+        root,
+        &changed,
+        Some(&brief_base),
+        false,
+        Projection::Full,
+    )?;
     let baseline = impact::file_tokens(root, &changed);
     impact::savings(&mut impact, &conn, root, &changed, "update --brief", "", 0);
     if let Some(summary) = impact["summary"].as_str().filter(|s| !s.is_empty()) {
@@ -348,7 +341,7 @@ pub(in crate::cli) fn print(
         println!("No changes detected.");
         return Ok(());
     }
-    let mut result = analysis(conn, root, &files, Some(&base), churn)?;
+    let (mut result, _) = analysis(conn, root, &files, Some(&base), churn, Projection::Full)?;
     if let Some(raw) = details {
         let selected = details::parse(raw).map_err(anyhow::Error::msg)?;
         if !selected.is_empty() {
@@ -383,7 +376,13 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -
             json!({"status":"ok","summary":"No changed files detected.","risk_score":0.0,"changed_functions":[],"changed_yaml_paths":[],"changed_json_paths":[],"affected_flows":[],"test_gaps":[],"review_priorities":[]}),
         );
     }
-    let mut out = analysis(conn, root, &files, Some(&base), true)?;
+    let detail = args["detail_level"].as_str().unwrap_or("standard");
+    let projection = if detail == "minimal" {
+        Projection::Count
+    } else {
+        Projection::Summaries(flow_cap)
+    };
+    let (mut out, flow_count) = analysis(conn, root, &files, Some(&base), true, projection)?;
     if args["include_source"] == true {
         let mut left = 600;
         let mut src = HashMap::new();
@@ -428,49 +427,34 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -
             }
         }
     }
-    let detail = args["detail_level"].as_str().unwrap_or("standard");
-    let len = |k: &str| out[k].as_array().map_or(0, Vec::len);
     let mut result = if detail == "minimal" {
+        let len = |k: &str| out[k].as_array().map_or(0, Vec::len);
         json!({"status":"ok","summary":out["summary"],"risk_score":out["risk_score"],"changed_file_count":files.len(),"changed_yaml_path_count":len("changed_yaml_paths"),"changed_json_path_count":len("changed_json_paths"),"test_gap_count":len("test_gaps"),"removed_symbol_count":out["removed_symbols_total"],"review_priorities":out["review_priorities"].as_array().into_iter().flatten().take(3).map(|v|&v["name"]).collect::<Vec<_>>(),"churn_status":out["churn_status"]})
     } else {
-        let mut r = json!({"status":"ok"});
+        let mut r = out;
         r.as_object_mut()
             .unwrap()
-            .extend(out.as_object().unwrap().clone());
+            .shift_insert(0, "status".into(), json!("ok"));
         r["changed_files"] = json!(&files[..files.len().min(max)]);
         r["changed_file_count"] = json!(files.len());
         let mut cut = files.len() > max
-            || out["json_paths_truncated"] == true
-            || out["yaml_paths_truncated"] == true;
-        for (k, cap) in [
-            ("changed_functions", max),
-            ("changed_yaml_paths", max),
-            ("changed_json_paths", max),
-            ("test_gaps", max),
-            ("removed_symbols", max),
-            ("affected_flows", flow_cap),
+            || r["json_paths_truncated"] == true
+            || r["yaml_paths_truncated"] == true
+            || flow_count > flow_cap;
+        for k in [
+            "changed_functions",
+            "changed_yaml_paths",
+            "changed_json_paths",
+            "test_gaps",
+            "removed_symbols",
         ] {
-            let n = len(k);
-            r[format!("{k}_total")] = json!(n);
             let rows = r[k].as_array_mut().unwrap();
-            cut |= rows.len() > cap;
-            rows.truncate(cap);
-            if k == "affected_flows" {
-                for row in rows {
-                    *row = subset(
-                        row,
-                        &[
-                            "id",
-                            "name",
-                            "criticality",
-                            "depth",
-                            "node_count",
-                            "file_count",
-                        ],
-                    );
-                }
-            }
+            let total = rows.len();
+            cut |= total > max;
+            rows.truncate(max);
+            r[format!("{k}_total")] = json!(total);
         }
+        r["affected_flows_total"] = json!(flow_count);
         if cut {
             let mut parts = Vec::new();
             for (key, label) in [
@@ -481,18 +465,18 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -
                 ("affected_flows", "flow(s)"),
                 ("removed_symbols", "removed symbol(s)"),
             ] {
-                if len(key) == 0 && matches!(key, "changed_json_paths" | "removed_symbols") {
+                let total = &r[format!("{key}_total")];
+                if *total == 0 && matches!(key, "changed_json_paths" | "removed_symbols") {
                     continue;
                 }
                 parts.push(format!(
-                    "{} of {} {label}",
+                    "{} of {total} {label}",
                     r[key].as_array().unwrap().len(),
-                    len(key)
                 ));
             }
             r["summary"] = json!(format!(
                 "{}\n  - Response bounded: {} shown",
-                text(&out, "summary"),
+                text(&r, "summary"),
                 parts.join(", ")
             ));
         }

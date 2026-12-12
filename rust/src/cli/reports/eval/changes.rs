@@ -1,7 +1,7 @@
 use super::config::{Commit, Config};
 use crate::cli::{
     changes::git,
-    reports::{detect, review},
+    reports::{affected::Projection, detect, review},
     wire::json_text,
 };
 use anyhow::Result;
@@ -81,12 +81,13 @@ fn predictions(
     files: &BTreeSet<String>,
     base: Option<&str>,
 ) -> Result<BTreeSet<String>> {
-    let report = detect::analysis(
+    let (report, _) = detect::analysis(
         db,
         root,
         &files.iter().cloned().collect::<Vec<_>>(),
         base,
         false,
+        Projection::Full,
     )?;
     let mut paths = BTreeSet::new();
     for node in report["changed_functions"].as_array().into_iter().flatten() {

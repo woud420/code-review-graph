@@ -53,8 +53,20 @@ pub(in crate::cli::reports) fn signals(
 ) -> Result<Value> {
     let id = node["id"].as_i64().unwrap_or_default();
     let qn = text(node, "qualified_name");
-    let (flow_count,flows):(i64,f64)=conn.query_row("SELECT count(m.flow_id),coalesce(sum(f.criticality),count(m.flow_id)*0.05) FROM flow_memberships m LEFT JOIN flows f ON f.id=m.flow_id WHERE node_id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
-    let (callers,cross):(i64,i64)=conn.query_row("SELECT count(e.id),count(DISTINCT CASE WHEN c.community_id != n.community_id THEN c.qualified_name END) FROM nodes n JOIN edges e ON e.target_qualified=n.qualified_name AND e.kind='CALLS' LEFT JOIN nodes c ON c.qualified_name=e.source_qualified WHERE n.id=?1",[id],|r|Ok((r.get(0)?,r.get(1)?)))?;
+    let (flow_count, flows): (i64, f64) = conn
+        .prepare_cached(
+            "SELECT count(m.flow_id), coalesce(sum(f.criticality), count(m.flow_id)*0.05)
+         FROM flow_memberships m LEFT JOIN flows f ON f.id=m.flow_id WHERE m.node_id=?1",
+        )?
+        .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    // SQLite can otherwise scan every CALLS edge for each changed symbol.
+    let (callers, cross): (i64, i64) = conn.prepare_cached(
+        "SELECT count(e.id), count(DISTINCT CASE WHEN c.community_id != n.community_id THEN c.qualified_name END)
+         FROM nodes n JOIN edges e INDEXED BY idx_edges_target_kind
+           ON e.target_qualified=n.qualified_name AND e.kind='CALLS'
+         LEFT JOIN nodes c ON c.qualified_name=e.source_qualified
+         WHERE n.id=?1",
+    )?.query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))?;
     let (coverage, tests) = if is_test(node, root) && exempt(node, root) {
         (0.0, 0)
     } else {

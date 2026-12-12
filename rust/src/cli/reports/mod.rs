@@ -211,20 +211,48 @@ pub(super) fn flow_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     )
 }
 
-fn flow_steps(conn: &Connection, f: &Value) -> Result<Vec<Value>> {
-    let mut steps = Vec::new();
-    let mut stmt = conn.prepare("SELECT * FROM nodes WHERE id=?1")?;
-    for id in f["path"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_i64)
-    {
-        if let Some(n) = stmt.query_row([id], node).optional()? {
-            steps.push(json!({"node_id":n["id"],"name":n["name"],"kind":n["kind"],"file":n["file_path"],"line_start":n["line_start"],"line_end":n["line_end"],"qualified_name":n["qualified_name"]}));
-        }
-    }
-    Ok(steps)
+fn flow_steps(conn: &Connection, flow: &Value) -> Result<Vec<Value>> {
+    let Some(path) = flow["path"].as_array() else {
+        return Ok(Vec::new());
+    };
+    let mut stmt = conn.prepare_cached(
+        "SELECT n.id, n.name, n.kind, n.file_path, n.line_start, n.line_end, n.qualified_name
+         FROM json_each(?1) step JOIN nodes n ON n.id=step.value
+         WHERE step.type='integer' ORDER BY step.key",
+    )?;
+    let rows = stmt.query_map([serde_json::to_string(path)?], |row| {
+        Ok(json!({
+            "node_id": row.get::<_,i64>(0)?,
+            "name": clean(&row.get::<_,String>(1)?),
+            "kind": row.get::<_,String>(2)?,
+            "file": row.get::<_,String>(3)?,
+            "line_start": row.get::<_,Option<i64>>(4)?,
+            "line_end": row.get::<_,Option<i64>>(5)?,
+            "qualified_name": clean(&row.get::<_,String>(6)?),
+        }))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+#[test]
+fn flow_steps_preserve_path_order_and_repeated_nodes() -> Result<()> {
+    let db = Connection::open_in_memory()?;
+    db.execute_batch(
+        "CREATE TABLE nodes(id INTEGER PRIMARY KEY, name, kind, file_path, line_start, line_end, qualified_name);
+         INSERT INTO nodes VALUES (1, 'a', 'Function', 'a.py', 1, 3, 'a.py::a'),
+                                 (2, 'b', 'Function', 'a.py', 4, NULL, 'a.py::b');",
+    )?;
+    let steps = flow_steps(&db, &json!({"path": [2, 99, 1, "2", true, 2]}))?;
+    assert_eq!(
+        steps.iter().map(|s| &s["name"]).collect::<Vec<_>>(),
+        ["b", "a", "b"]
+    );
+    assert_eq!(
+        steps[0],
+        json!({"node_id":2,"name":"b","kind":"Function","file":"a.py",
+                                "line_start":4,"line_end":null,"qualified_name":"a.py::b"})
+    );
+    Ok(())
 }
 
 pub fn flows(
