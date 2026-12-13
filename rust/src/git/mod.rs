@@ -18,6 +18,27 @@ fn output(root: &Path, args: &[&str], setting: &str, default: f64) -> Result<(i3
     command("git", root, args, setting, default)
 }
 
+fn configured_timeout(key: &str) -> Option<f64> {
+    std::env::var(key)
+        .ok()?
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|s| s.is_finite() && *s >= 0.)
+}
+
+fn time_limit(setting: &str, default: f64) -> (f64, &str) {
+    if let Some(seconds) = configured_timeout(setting) {
+        return (seconds, setting);
+    }
+    if setting == "CRG_DISCOVERY_TIMEOUT"
+        && let Some(seconds) = configured_timeout("CRG_GIT_TIMEOUT")
+    {
+        return (seconds, "CRG_GIT_TIMEOUT");
+    }
+    (default, setting)
+}
+
 fn command(
     program: &str,
     root: &Path,
@@ -25,27 +46,41 @@ fn command(
     setting: &str,
     default: f64,
 ) -> Result<(i32, Vec<u8>)> {
-    let configured = |key| {
-        std::env::var(key)
-            .ok()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|s| s.is_finite() && *s >= 0.)
-    };
-    let (seconds, knob) = if setting == "CRG_DISCOVERY_TIMEOUT"
-        && configured(setting).is_none()
-        && configured("CRG_GIT_TIMEOUT").is_some()
-    {
-        (
-            configured("CRG_GIT_TIMEOUT").unwrap_or(default),
-            "CRG_GIT_TIMEOUT",
-        )
-    } else {
-        (configured(setting).unwrap_or(default), setting)
-    };
+    let (seconds, knob) = time_limit(setting, default);
+    run_command(program, root, args, seconds, knob)
+}
+
+pub fn live_head(root: &Path) -> Option<String> {
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let (status, bytes) = run_command(
+        "git",
+        root,
+        &["rev-parse", "--verify", "HEAD"],
+        1.,
+        "provenance",
+    )
+    .ok()?;
+    let sha = String::from_utf8_lossy(&bytes).trim().to_owned();
+    (status == 0 && !sha.is_empty()).then_some(sha)
+}
+
+fn timeout_error(program: &str, seconds: f64, knob: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "could not determine the changes: {program} timed out after {seconds}s. Raise {knob}, or re-run when the repository is not busy."
+    )
+}
+
+fn run_command(
+    program: &str,
+    root: &Path,
+    args: &[&str],
+    seconds: f64,
+    knob: &str,
+) -> Result<(i32, Vec<u8>)> {
     if seconds == 0. {
-        bail!(
-            "could not determine the changes: {program} timed out after 0s. Raise {knob}, or re-run when the repository is not busy."
-        );
+        return Err(timeout_error(program, seconds, knob));
     }
     let mut child = Command::new(program)
         .current_dir(root)
@@ -76,9 +111,7 @@ fn command(
         if start.elapsed().as_secs_f64() >= seconds {
             let _ = child.kill();
             let _ = child.wait();
-            bail!(
-                "could not determine the changes: {program} timed out after {seconds}s. Raise {knob}, or re-run when the repository is not busy."
-            );
+            return Err(timeout_error(program, seconds, knob));
         }
         std::thread::sleep(Duration::from_millis(poll_ms));
         poll_ms = (poll_ms + 1).min(5);

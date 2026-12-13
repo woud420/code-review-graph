@@ -1,4 +1,5 @@
 pub(super) mod http;
+mod offload;
 mod prompts;
 pub(super) mod worktree;
 use super::{query, registry, reports, search, store, wiki, wire};
@@ -22,6 +23,23 @@ struct Server {
     tools: Vec<Tool>,
 }
 
+impl Server {
+    async fn tool_root(&self, name: &str, args: &Map<String, Value>) -> Result<PathBuf> {
+        if matches!(name, "list_repos_tool" | "cross_repo_search_tool") {
+            return Ok(self.root.clone());
+        }
+        let requested = args.get("repo_root").and_then(Value::as_str);
+        if self.multi_repo {
+            let path = requested.map(str::to_owned);
+            return tokio::task::spawn_blocking(move || http::registered(path.as_deref())).await?;
+        }
+        if let Some(path) = requested.map(PathBuf::from) {
+            return tokio::task::spawn_blocking(move || super::absolute(&path)).await?;
+        }
+        Ok(self.root.clone())
+    }
+}
+
 fn docs(section: &str, root: &Path) -> Value {
     let override_docs = fs::read(root.join("docs/LLM-OPTIMIZED-REFERENCE.md"))
         .ok()
@@ -41,11 +59,10 @@ fn docs(section: &str, root: &Path) -> Value {
 }
 
 fn call(
-    root: &Path,
+    root: PathBuf,
     name: &str,
     args: Map<String, Value>,
     hints: &reports::Hints,
-    multi_repo: bool,
 ) -> Result<Value> {
     if name == "cross_repo_search_tool" {
         return registry::cross_search(&Value::Object(args));
@@ -56,12 +73,6 @@ fn call(
             json!({"status":"ok","summary":format!("{} registered repository(ies)",repos.len()),"repos":repos}),
         );
     }
-    let requested = args.get("repo_root").and_then(Value::as_str);
-    let root = match (multi_repo, requested) {
-        (true, path) => http::registered(path)?,
-        (false, Some(dir)) => super::absolute(Path::new(dir))?,
-        (false, None) => root.to_owned(),
-    };
     let data = Value::Object(args);
     if name == "embed_graph_tool" {
         let db = store::database(&root, None);
@@ -228,7 +239,6 @@ impl ServerHandler for Server {
         request: CallToolRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let root = self.root.clone();
         let name = request.name.into_owned();
         let mut args = request.arguments.unwrap_or_default();
         let Some(tool) = self.tools.iter().find(|tool| tool.name == name) else {
@@ -269,12 +279,17 @@ impl ServerHandler for Server {
                 }
             }
         }
-        let hints = self.hints.clone();
-        let multi_repo = self.multi_repo;
-        let result =
-            tokio::task::spawn_blocking(move || call(&root, &name, args, &hints, multi_repo))
+        let result = match self.tool_root(&name, &args).await {
+            Ok(root) => {
+                let hints = self.hints.clone();
+                offload::run(&tool.name, root, move |root| {
+                    call(root, &name, args, &hints)
+                })
                 .await
-                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?;
+                .map_err(|e| ErrorData::internal_error(e.to_string(), None))?
+            }
+            Err(e) => Err(e),
+        };
         let packet = match result {
             Ok(data) => CallToolResult::structured(data),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(format!("{e:#}"))]),

@@ -301,8 +301,7 @@ pub fn provenance(conn: &Connection, root: &Path) -> Result<Value> {
         if let Some(branch) = metadata(conn, "git_branch")?.filter(|b| !b.is_empty()) {
             result["built_on_branch"] = json!(branch);
         }
-        let sha = git(root, &["rev-parse", "HEAD"]);
-        if !sha.is_empty() {
+        if let Some(sha) = code_review_graph_rs::git::live_head(root) {
             result["head_sha"] = json!(sha);
             if let Some(built) = built {
                 result["head_matches_build"] = json!(built == sha);
