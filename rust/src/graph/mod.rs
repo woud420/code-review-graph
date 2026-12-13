@@ -115,7 +115,7 @@ impl Graph {
     }
 
     pub fn sync(&mut self, root: &Path, rebuild: bool) -> Result<BuildReport> {
-        self.sync_matching(root, rebuild, |_| true)
+        self.sync_matching(root, rebuild, |_| true, None)
     }
 
     pub(crate) fn sync_matching(
@@ -123,11 +123,13 @@ impl Graph {
         root: &Path,
         rebuild: bool,
         include: impl Fn(&str) -> bool,
+        previous: Option<&Connection>,
     ) -> Result<BuildReport> {
         self.sync_paths(
             root,
             rebuild,
             source_files(root)?.into_iter().filter(|file| include(file)),
+            previous,
         )
         .map(|(report, _)| report)
     }
@@ -137,6 +139,7 @@ impl Graph {
         root: &Path,
         rebuild: bool,
         files: impl Iterator<Item = String>,
+        previous: Option<&Connection>,
     ) -> Result<(BuildReport, csharp_index::Projects)> {
         let root = fs::canonicalize(root).with_context(|| format!("opening {}", root.display()))?;
         ensure!(root.is_dir(), "repository path must be a directory");
@@ -206,6 +209,15 @@ impl Graph {
                 facts
             } else if sql {
                 crate::parser::sql::parse(path, source, membership)
+            } else if crate::parser::has_extension(&file, "java") {
+                let methods = if let Some(db) = previous {
+                    java::previous_methods(db, &root.join(path))?
+                } else if !rebuild && previous_hash.is_some() {
+                    java::cached_methods(&tx, &file)?
+                } else {
+                    Vec::new()
+                };
+                crate::parser::java::parse(path, source, methods)
             } else {
                 parse_file_in_repo(path, source, Some(&root))
             })

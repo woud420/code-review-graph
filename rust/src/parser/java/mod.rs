@@ -1,6 +1,8 @@
 mod annotations;
 mod calls;
 mod events;
+mod identity;
+pub(crate) use identity::Previous;
 #[cfg(test)]
 mod tests;
 
@@ -8,9 +10,11 @@ use crate::model::{
     ParsedFile, Symbol,
     syntax::{Definition, Edge},
 };
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use tree_sitter::Node;
+use std::path::Path;
+use tree_sitter::{Node, Parser};
 
 fn text<'s>(n: Node<'_>, s: &'s str) -> &'s str {
     &s[n.byte_range()]
@@ -66,17 +70,25 @@ struct Input<'s> {
     package: String,
     imports: HashMap<String, String>,
     fields: HashMap<String, Bindings<'s>>,
+    method_indices: HashMap<usize, usize>,
+    overloads: HashMap<String, Vec<String>>,
     type_parameters: HashSet<&'s str>,
 }
 
-pub fn extract(n: Node<'_>, s: &str, test_file: bool) -> ParsedFile {
+pub(crate) fn parse(path: &Path, s: &str, previous: Vec<Previous>) -> Result<ParsedFile> {
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_java::LANGUAGE.into())?;
+    let tree = parser.parse(s, None).context("parsing Java source")?;
+    let n = tree.root_node();
     let mut input = Input {
-        test_file,
+        test_file: crate::model::test_file(&path.to_string_lossy(), None),
         source: s,
         file: Default::default(),
         package: String::new(),
         imports: Default::default(),
         fields: Default::default(),
+        method_indices: Default::default(),
+        overloads: Default::default(),
         type_parameters: Default::default(),
     };
     for item in children(n) {
@@ -103,8 +115,9 @@ pub fn extract(n: Node<'_>, s: &str, test_file: bool) -> ParsedFile {
         }
     }
     input.declarations(n, "");
+    input.overloads = identity::reconcile(&mut input.file, previous);
     input.collect_calls(n, "", "<module>", &mut HashMap::new());
-    input.file
+    Ok(input.file)
 }
 
 impl<'s> Input<'s> {
@@ -168,8 +181,6 @@ impl<'s> Input<'s> {
                         "Function"
                     },
                 );
-                self.method_metadata(n, class, &identity, &mut extra);
-                self.events(n, &identity, &mut extra);
             }
             if let Some(kind) = kind {
                 let decorators = annotations::decorators(n, s);
@@ -179,28 +190,19 @@ impl<'s> Input<'s> {
                     None
                 };
                 if self.file.syntax.declarations.contains_key(&identity) {
-                    use sha2::{Digest, Sha256};
                     let modifiers = (!decorators.is_empty()).then(|| decorators.join(","));
-                    let parent = (!class.is_empty()).then_some(class);
-                    let payload = serde_json::to_string(&(
+                    identity = identity::suffix(
+                        &identity,
                         kind,
-                        name,
-                        parent,
-                        "java",
-                        &params,
-                        None::<String>,
-                        modifiers,
-                        kind == "Test",
-                    ))
-                    .unwrap();
-                    let suffix = hex::encode(&Sha256::digest(payload)[..6]);
-                    let base = format!("{identity}:S{suffix}");
-                    identity = base.clone();
-                    let mut ordinal = 2;
-                    while self.file.syntax.declarations.contains_key(&identity) {
-                        identity = format!("{base}:{ordinal}");
-                        ordinal += 1;
-                    }
+                        params.as_deref(),
+                        modifiers.as_deref(),
+                        |id| self.file.syntax.declarations.contains_key(id),
+                    );
+                }
+                if methods(n) {
+                    self.method_indices.insert(n.id(), self.file.symbols.len());
+                    self.method_metadata(n, class, &identity, &mut extra);
+                    self.events(n, &identity, &mut extra);
                 }
                 let doc = n
                     .prev_named_sibling()

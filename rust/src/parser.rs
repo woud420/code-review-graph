@@ -7,7 +7,7 @@ pub(crate) mod custom;
 pub(crate) mod extensions;
 pub(crate) mod go;
 use config::{hcl, json};
-mod java;
+pub(crate) mod java;
 #[path = "parser/extensions/scripting/lua.rs"]
 mod lua;
 pub(crate) mod php;
@@ -128,7 +128,7 @@ pub fn parse_file_in_repo(path: &Path, source: &str, root: Option<&Path>) -> Res
         Some("luau") => tree_sitter_luau::LANGUAGE,
         Some("sol") => tree_sitter_solidity::LANGUAGE,
         Some("cs") => tree_sitter_c_sharp::LANGUAGE,
-        Some("java") => tree_sitter_java::LANGUAGE,
+        Some("java") => return java::parse(path, source, Vec::new()),
         Some("go") => tree_sitter_go::LANGUAGE,
         Some("py") => tree_sitter_python::LANGUAGE,
         Some("rs") => tree_sitter_rust::LANGUAGE,
@@ -158,13 +158,6 @@ pub fn parse_file_in_repo(path: &Path, source: &str, root: Option<&Path>) -> Res
     }
     if path.extension().is_some_and(|e| e == "cs") {
         return Ok(csharp::extract(tree.root_node(), source));
-    }
-    if path.extension().is_some_and(|e| e == "java") {
-        return Ok(java::extract(
-            tree.root_node(),
-            source,
-            crate::model::test_file(&path.to_string_lossy(), None),
-        ));
     }
     if path.extension().is_some_and(|e| e == "go") {
         return Ok(crate::parser::go::extract(path, tree.root_node(), source));

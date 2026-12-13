@@ -22,18 +22,12 @@ impl<'s> Input<'s> {
             return;
         }
         if methods(n) {
-            let name = field(n, "name", s).unwrap_or("");
-            let identity = qualified(class, name);
             let caller = self
-                .file
-                .symbols
-                .iter()
-                .find(|sym| {
-                    sym.start_line == n.start_position().row + 1
-                        && (sym.name == identity || sym.name.starts_with(&format!("{identity}:S")))
-                })
-                .map(|sym| sym.name.clone())
-                .unwrap_or(identity);
+                .method_indices
+                .get(&n.id())
+                .and_then(|&index| self.file.symbols.get(index))
+                .map(|symbol| symbol.name.clone())
+                .unwrap_or_else(|| caller.to_owned());
             let mut locals = parameters(n, s).collect();
             for c in children(n) {
                 self.collect_calls(c, class, &caller, &mut locals);
@@ -114,9 +108,13 @@ impl<'s> Input<'s> {
             };
             if let Some(t) = ty {
                 let member = qualified(base_type(t), method);
-                if self.file.syntax.declarations.contains_key(&member) {
-                    extra["receiver_type"] = json!(base_type(t));
-                    extra["receiver_resolution"] = json!("typed_receiver");
+                if self.file.syntax.declarations.contains_key(&member)
+                    || self.overloads.contains_key(&member)
+                {
+                    if r != "this" {
+                        extra["receiver_type"] = json!(base_type(t));
+                        extra["receiver_resolution"] = json!("typed_receiver");
+                    }
                     target = Some(member);
                 } else if r != "this"
                     && !t.ends_with("[]")
@@ -135,12 +133,31 @@ impl<'s> Input<'s> {
                 !matches!(o.kind(), "this" | "super" | "object_creation_expression")
             })
         {
-            target = self
-                .file
-                .symbols
-                .iter()
-                .find(|sym| sym.name.rsplit('.').next() == Some(method))
-                .map(|sym| sym.name.clone());
+            let local = qualified(class, method);
+            target = if self.overloads.contains_key(&local) {
+                Some(local)
+            } else {
+                self.file.symbols.iter().find_map(|sym| {
+                    let base = identity::base_name(&sym.name);
+                    (base.rsplit('.').next() == Some(method)).then(|| base.to_owned())
+                })
+            };
+        }
+        if let Some(base) = &target
+            && let Some(ids) = self.overloads.get(base)
+        {
+            target = if let [single] = ids.as_slice() {
+                Some(single.clone())
+            } else if ids.iter().any(|id| id == caller) {
+                Some(caller.to_owned())
+            } else {
+                let names = ids.iter().map(String::as_str).collect::<Vec<_>>();
+                let collision = super::super::syntax::collision_evidence(base, &names);
+                if let (Some(extra), Value::Object(fields)) = (extra.as_object_mut(), collision) {
+                    extra.extend(fields);
+                }
+                None
+            };
         }
         if self.test_file && target.is_none() && obj.is_some() && !reference {
             if receiver.is_none() {

@@ -222,7 +222,7 @@ pub fn run(
         .collect();
     if !referrers.is_empty() {
         let mut graph = Graph::open(Path::new(":memory:"))?;
-        graph.sync_matching(root, true, |p| retained.contains(p))?;
+        graph.sync_matching(root, true, |p| retained.contains(p), Some(&tx))?;
         let staging = graph.connection();
         let writer = Writer::new(root, staging, &retained)?;
         let returns = evidence::ReturnIndex::read(staging)?;

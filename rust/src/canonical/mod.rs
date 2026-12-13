@@ -411,6 +411,7 @@ pub fn index_sources(
         &root,
         full,
         inventory.files.iter().filter(|p| included(p)).cloned(),
+        has_nodes.then_some(&tx),
     )?;
     let followed: Vec<_> = inventory
         .followed_files
