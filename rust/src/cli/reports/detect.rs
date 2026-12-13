@@ -131,14 +131,7 @@ pub(super) fn analysis(
         .filter_map(|n| n["risk_score"].as_f64())
         .fold(0.0, f64::max);
     let absolute: Vec<_> = files.iter().map(|f| root.join(f)).collect();
-    let expanded = matches!(projection, Projection::Full);
-    let (mut affected, flow_count) = affected::load(conn, &absolute, projection)?;
-    if expanded {
-        for flow in &mut affected {
-            let steps = flow_steps(conn, flow)?;
-            affected::attach_steps(flow, steps);
-        }
-    }
+    let (affected, flow_count) = affected::load(conn, &absolute, projection)?;
     let indirect = gaps.iter().filter(|g| g["coverage"] == "indirect").count();
     let uncovered = gaps.len() - indirect;
     let mut summary = vec![

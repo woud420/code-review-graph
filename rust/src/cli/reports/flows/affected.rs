@@ -7,69 +7,77 @@ const MATCHING: &str = "
         WHERE n.file_path IN (SELECT value FROM json_each(?1))
     )";
 
-pub(super) enum Projection {
+pub(in crate::cli::reports) enum Projection {
     Full,
+    Page(usize),
     Summaries(usize),
     Count,
 }
 
-pub(super) fn load(
+pub(in crate::cli::reports) fn load(
     conn: &Connection,
     absolute: &[PathBuf],
     projection: Projection,
 ) -> Result<(Vec<Value>, usize)> {
     let filter = serde_json::to_string(absolute)?;
-    let order = "ORDER BY f.criticality DESC, f.id";
     match projection {
-        Projection::Count | Projection::Summaries(0) => {
+        Projection::Count | Projection::Summaries(0) | Projection::Page(0) => {
             let total = conn.query_row(&format!("SELECT count(*) {MATCHING}"), [filter], |r| {
                 r.get::<_, i64>(0)
             })?;
             Ok((Vec::new(), total as usize))
         }
-        Projection::Summaries(limit) => {
-            let mut stmt = conn.prepare(&format!(
-                "SELECT id, name, criticality, depth, node_count, file_count, count(*) OVER () AS total
-                 {MATCHING} {order} LIMIT ?2"
-            ))?;
-            let mut rows = stmt.query(params![filter, limit as i64])?;
-            let mut items = Vec::new();
-            let mut total = 0;
-            while let Some(row) = rows.next()? {
-                total = row.get::<_, i64>("total")? as usize;
-                items.push(json!({
-                    "id": row.get::<_, i64>("id")?,
-                    "name": clean(&row.get::<_, String>("name")?),
-                    "criticality": row.get::<_, f64>("criticality")?,
-                    "depth": row.get::<_, i64>("depth")?,
-                    "node_count": row.get::<_, i64>("node_count")?,
-                    "file_count": row.get::<_, i64>("file_count")?,
-                }));
-            }
-            Ok((items, total))
-        }
+        Projection::Summaries(limit) => page(
+            conn,
+            MATCHING,
+            &filter,
+            "f.criticality DESC",
+            limit,
+            summary_row,
+        ),
+        Projection::Page(limit) => page(
+            conn,
+            MATCHING,
+            &filter,
+            "f.criticality DESC",
+            limit,
+            flow_row,
+        ),
         Projection::Full => {
-            let mut stmt = conn.prepare(&format!("SELECT f.* {MATCHING} {order}"))?;
-            let items = stmt
-                .query_map([filter], flow_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let mut stmt = conn.prepare(&format!(
+                "SELECT f.* {MATCHING} ORDER BY f.criticality DESC, f.id"
+            ))?;
+            let mut items = Vec::new();
+            for row in stmt.query_map([filter], flow_row)? {
+                let mut flow = row?;
+                let (steps, _) = flow_steps(conn, &flow, usize::MAX)?;
+                attach_steps(&mut flow, steps);
+                items.push(flow);
+            }
             let total = items.len();
             Ok((items, total))
         }
     }
 }
 
-pub(super) fn attach_steps(flow: &mut Value, steps: Vec<Value>) {
-    let fields = flow.as_object_mut().expect("flow");
-    let created = fields.shift_remove("created_at").unwrap_or_default();
-    let updated = fields.shift_remove("updated_at").unwrap_or_default();
-    fields.insert("steps".into(), Value::Array(steps));
-    fields.insert("created_at".into(), created);
-    fields.insert("updated_at".into(), updated);
+fn summary_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
+    Ok(json!({
+        "id": row.get::<_, i64>("id")?,
+        "name": clean(&row.get::<_, String>("name")?),
+        "criticality": row.get::<_, f64>("criticality")?,
+        "depth": row.get::<_, i64>("depth")?,
+        "node_count": row.get::<_, i64>("node_count")?,
+        "file_count": row.get::<_, i64>("file_count")?,
+    }))
 }
 
-pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -> Result<Value> {
-    let files = match super::super::changes::paths(root, args) {
+pub(in crate::cli::reports) fn run(
+    conn: &Connection,
+    root: &Path,
+    args: &Value,
+    hints: &Hints,
+) -> Result<Value> {
+    let files = match crate::cli::changes::paths(root, args) {
         Ok(files) => files,
         Err(e) => return Ok(json!({"status":"error","error":e.to_string()})),
     };
@@ -93,17 +101,14 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -
     let projection = if minimal {
         Projection::Summaries(limit)
     } else {
-        Projection::Full
+        Projection::Page(limit)
     };
     let (mut items, total) = load(conn, &absolute, projection)?;
-    items.truncate(limit);
     let mut truncated = items.len() < total;
     if !minimal {
         let mut budget = 400;
         for flow in &mut items {
-            let mut steps = flow_steps(conn, flow)?;
-            let count = steps.len();
-            steps.truncate(budget);
+            let (steps, count) = flow_steps(conn, flow, budget)?;
             budget -= steps.len();
             let cut = count > steps.len();
             attach_steps(flow, steps);

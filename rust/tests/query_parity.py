@@ -39,6 +39,10 @@ def wire_reports(command, root, env):
     cases.extend(("cross_repo_search_tool", dict(query="job", **opts)) for opts in (
         {}, {"repos": ["one", "unknown"]}, {"repos": ["unknown"]}, {"max_results": 1},
     ))
+    return probe(command, root, env, cases)
+
+
+def probe(command, root, env, cases):
     client = WireClient(command + ["serve", "--repo", str(root)], root, env)
     try:
         client.call("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -48,6 +52,35 @@ def wire_reports(command, root, env):
                 for name, args in cases]
     finally:
         client.close()
+
+
+def flow_cases(root):
+    # Name search stops at 500. Step limits count existing nodes, including repeats.
+    with sqlite3.connect(root / ".code-review-graph/graph.db") as db:
+        job, = db.execute("SELECT id FROM nodes WHERE name='job' AND kind='Function'").fetchone()
+        test, = db.execute("SELECT id FROM nodes WHERE name='test_job'").fetchone()
+        db.execute("DELETE FROM flow_memberships")
+        db.execute("DELETE FROM flows")
+        for i in range(1, 502):
+            entry = test if i == 1 else job
+            path = [entry, -1, job] if i != 2 else [job] * 401
+            db.execute("INSERT INTO flows (id,name,entry_point_id,depth,node_count,file_count,criticality,path_json) "
+                       "VALUES (?,?,?,?,?,?,?,?)",
+                       (i, f"Étape {i:03}", entry, i % 7, len(path), 1, 0.5, json.dumps(path)))
+            db.execute("INSERT INTO flow_memberships VALUES (?,?,?)", (i, job, 0))
+    db.close()
+    return [
+        ("list_flows_tool", {"sort_by": sort, "limit": 2})
+        for sort in ("criticality", "name", "depth", "node_count", "file_count")
+    ] + [
+        ("list_flows_tool", {"kind": "Test", "detail_level": "minimal"}),
+        ("list_flows_tool", {"kind": "Class"}),
+        ("get_flow_tool", {"flow_name": "éTAPE 500", "max_steps": 1}),
+        ("get_flow_tool", {"flow_name": "Étape 501"}),
+        ("get_flow_tool", {"flow_id": 501, "flow_name": "001", "include_source": True, "max_source_lines": 1}),
+        ("get_affected_flows_tool", {"changed_files": ["lib.py"], "max_flows": 3}),
+        ("get_affected_flows_tool", {"changed_files": ["lib.py"], "max_flows": 2, "detail_level": "minimal"}),
+    ]
 
 
 def check(binary, source):
@@ -102,6 +135,16 @@ def check(binary, source):
         assert registered["exit"] == 0, registered
         want = wire_reports(reference, root, ref_env)
         got = wire_reports([str(binary)], root, env)
+        flows = flow_cases(root)
+        reference_flows = probe(reference, root, ref_env, flows)
+        for name, args, packet in reference_flows:
+            body = packet["response"]["result"]["structuredContent"]
+            status = "not_found" if args.get("flow_name") == "Étape 501" else "ok"
+            assert body["status"] == status, (name, args, body)
+            if args.get("flow_name") == "éTAPE 500":
+                assert body["flow"]["id"] == 500
+        want.extend(reference_flows)
+        got.extend(probe([str(binary)], root, env, flows))
         for (name, args, expected), (_, _, actual) in zip(want, got, strict=True):
             assert expected == actual, (name, args, expected, actual)
         print(f"{len(want)} analysis and multi-repository MCP wire responses matched")

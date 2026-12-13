@@ -1,9 +1,11 @@
-mod affected;
 mod analysis;
 mod architecture;
 pub(super) mod context;
 pub(super) mod detect;
 pub(super) mod eval;
+mod flows;
+use flows::affected;
+pub(super) use flows::flow_row;
 pub(super) mod history;
 mod impact;
 mod refactor;
@@ -201,178 +203,6 @@ impl Hints {
     }
 }
 
-pub(super) fn flow_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
-    let raw: String = r.get("path_json")?;
-    Ok(
-        json!({"id":r.get::<_,i64>("id")?,"name":clean(&r.get::<_,String>("name")?),"entry_point_id":r.get::<_,Option<i64>>("entry_point_id")?,
-            "depth":r.get::<_,i64>("depth")?,"node_count":r.get::<_,i64>("node_count")?,"file_count":r.get::<_,i64>("file_count")?,
-            "criticality":r.get::<_,f64>("criticality")?,"path":serde_json::from_str::<Value>(&raw).unwrap_or_default(),
-            "created_at":r.get::<_,Option<String>>("created_at")?,"updated_at":r.get::<_,Option<String>>("updated_at")?}),
-    )
-}
-
-fn flow_steps(conn: &Connection, flow: &Value) -> Result<Vec<Value>> {
-    let Some(path) = flow["path"].as_array() else {
-        return Ok(Vec::new());
-    };
-    let mut stmt = conn.prepare_cached(
-        "SELECT n.id, n.name, n.kind, n.file_path, n.line_start, n.line_end, n.qualified_name
-         FROM json_each(?1) step JOIN nodes n ON n.id=step.value
-         WHERE step.type='integer' ORDER BY step.key",
-    )?;
-    let rows = stmt.query_map([serde_json::to_string(path)?], |row| {
-        Ok(json!({
-            "node_id": row.get::<_,i64>(0)?,
-            "name": clean(&row.get::<_,String>(1)?),
-            "kind": row.get::<_,String>(2)?,
-            "file": row.get::<_,String>(3)?,
-            "line_start": row.get::<_,Option<i64>>(4)?,
-            "line_end": row.get::<_,Option<i64>>(5)?,
-            "qualified_name": clean(&row.get::<_,String>(6)?),
-        }))
-    })?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
-}
-
-#[test]
-fn flow_steps_preserve_path_order_and_repeated_nodes() -> Result<()> {
-    let db = Connection::open_in_memory()?;
-    db.execute_batch(
-        "CREATE TABLE nodes(id INTEGER PRIMARY KEY, name, kind, file_path, line_start, line_end, qualified_name);
-         INSERT INTO nodes VALUES (1, 'a', 'Function', 'a.py', 1, 3, 'a.py::a'),
-                                 (2, 'b', 'Function', 'a.py', 4, NULL, 'a.py::b');",
-    )?;
-    let steps = flow_steps(&db, &json!({"path": [2, 99, 1, "2", true, 2]}))?;
-    assert_eq!(
-        steps.iter().map(|s| &s["name"]).collect::<Vec<_>>(),
-        ["b", "a", "b"]
-    );
-    assert_eq!(
-        steps[0],
-        json!({"node_id":2,"name":"b","kind":"Function","file":"a.py",
-                                "line_start":4,"line_end":null,"qualified_name":"a.py::b"})
-    );
-    Ok(())
-}
-
-pub fn flows(
-    conn: &Connection,
-    root: &Path,
-    args: &Value,
-    single: bool,
-    hints: &Hints,
-) -> Result<Value> {
-    let sort = match text(args, "sort_by") {
-        "name" => "name ASC",
-        "depth" => "depth DESC",
-        "file_count" => "file_count DESC",
-        "node_count" => "node_count DESC",
-        _ => "criticality DESC",
-    };
-    let kind = text(args, "kind");
-    let mut stmt=conn.prepare(&format!("SELECT f.* FROM flows f WHERE (?1='' OR EXISTS(SELECT 1 FROM nodes n WHERE n.id=f.entry_point_id AND n.kind=?1)) ORDER BY {sort}"))?;
-    let mut flows = stmt
-        .query_map([kind], flow_row)?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !single {
-        let total = flows.len();
-        flows.truncate(positive(args, "limit", 50, 200)?);
-        if args["detail_level"] == "minimal" {
-            for f in &mut flows {
-                *f = subset(f, &["name", "criticality", "node_count"]);
-            }
-        }
-        let mut value = json!({"status":"ok","summary":format!("Found {total} execution flow(s){}",shown(flows.len(),total)),"flows":flows,"total":total,"truncated":flows.len()<total});
-        hints.add(&mut value, "list_flows_tool");
-        return Ok(value);
-    }
-    let steps_max = positive(args, "max_steps", 50, 200)?;
-    let mut budget = positive(args, "max_source_lines", 400, 2000)?;
-    let lookup = if let Some(id) = args["flow_id"].as_i64() {
-        flows.into_iter().find(|f| f["id"] == id)
-    } else {
-        args["flow_name"].as_str().and_then(|name| {
-            flows.into_iter().take(500).find(|f| {
-                text(f, "name")
-                    .to_lowercase()
-                    .contains(&name.to_lowercase())
-            })
-        })
-    };
-    let Some(f) = lookup else {
-        return Ok(
-            json!({"status":"not_found","summary":"No flow found matching the given criteria."}),
-        );
-    };
-    let mut steps = flow_steps(conn, &f)?;
-    let total = steps.len();
-    steps.truncate(steps_max);
-    let mut no_source = false;
-    if args["include_source"] == true {
-        for step in &mut steps {
-            if budget == 0 {
-                no_source = true;
-                break;
-            }
-            let path = root.join(text(step, "file"));
-            if let Ok(real) = path.canonicalize()
-                && real.starts_with(root)
-                && real.is_file()
-            {
-                if let Ok(data) = fs::read(real) {
-                    let content = String::from_utf8_lossy(&data);
-                    let start = step["line_start"].as_u64().unwrap_or(1).saturating_sub(1) as usize;
-                    let end = step["line_end"].as_u64().unwrap_or(u64::MAX) as usize;
-                    let lines: Vec<_> = content
-                        .lines()
-                        .enumerate()
-                        .take(end)
-                        .skip(start)
-                        .take(budget)
-                        .map(|(idx, s)| format!("{}: {s}", idx + 1))
-                        .collect();
-                    budget -= lines.len();
-                    step["source"] = json!(lines.join("\n"));
-                } else {
-                    step["source"] = json!("(could not read file)");
-                }
-            }
-        }
-    }
-    let mut flow = subset(
-        &f,
-        &[
-            "id",
-            "name",
-            "entry_point_id",
-            "depth",
-            "node_count",
-            "file_count",
-            "criticality",
-            "path",
-        ],
-    );
-    flow["steps"] = json!(steps);
-    flow["created_at"] = f["created_at"].clone();
-    flow["updated_at"] = f["updated_at"].clone();
-    flow["total_steps"] = json!(total);
-    flow["truncated"] = json!(total > steps.len() || no_source);
-    if no_source {
-        flow["source_truncated"] = json!(true);
-    }
-    let summary = format!(
-        "Flow '{}': {} nodes, depth {}, criticality {:.4}{}",
-        text(&f, "name"),
-        f["node_count"],
-        f["depth"],
-        f["criticality"].as_f64().unwrap_or_default(),
-        shown(steps.len(), total)
-    );
-    let mut value = json!({"status":"ok","summary":summary,"flow":flow});
-    hints.add(&mut value, "get_flow_tool");
-    Ok(value)
-}
-
 pub(super) fn group_rows(conn: &Connection, sort: &str, min_size: i64) -> Result<Vec<Value>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT * FROM communities WHERE size>=?1 ORDER BY {sort}"
@@ -498,9 +328,8 @@ pub fn run(
         name if analysis::NAMES.contains(&name) => analysis::run(conn, root, name, args),
         "get_architecture_overview_tool" => architecture::run(conn, args, hints),
         "find_large_functions_tool" => large(conn, root, args),
-        "list_flows_tool" | "get_flow_tool" => {
-            flows(conn, root, args, name == "get_flow_tool", hints)
-        }
+        "list_flows_tool" => flows::list(conn, args, hints),
+        "get_flow_tool" => flows::get(conn, root, args, hints),
         "list_communities_tool" | "get_community_tool" => {
             communities(conn, args, name == "get_community_tool", hints)
         }
