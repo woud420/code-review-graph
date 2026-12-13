@@ -8,6 +8,7 @@ mod php;
 mod python;
 mod python_imports;
 pub mod random;
+pub(crate) mod types;
 
 use crate::model::{BuildReport, Hit, ParsedFile, Stats};
 use crate::parser::parse_file_in_repo;
@@ -22,7 +23,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 20 } else { 19 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 22 } else { 21 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
@@ -573,6 +574,7 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
         ts_paths,
         csharp,
     };
+    types::bind(&resolver, tx)?;
     tx.execute("DELETE FROM calls", [])?;
     tx.execute("DELETE FROM call_sites", [])?;
     let mut edges = tx.prepare_cached("INSERT OR IGNORE INTO calls VALUES(?,?,?,?,?)")?;
@@ -582,7 +584,7 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
          DO UPDATE SET occurrences=occurrences+excluded.occurrences,
                        property_read=property_read OR excluded.property_read",
     )?;
-    let packages = go::Packages::collect(&resolver.modules);
+    let packages = go::Packages::collect(Path::new(&root), &resolver.modules);
     let mut constructors = BTreeMap::new();
     for (file, module) in &resolver.modules {
         let go_bindings = crate::parser::has_extension(file, "go")

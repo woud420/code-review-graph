@@ -5,7 +5,7 @@ use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, Error, OptionalExtension};
 use std::path::Path;
 
-const FULL_INDEX_VERSION: u8 = 22;
+const FULL_INDEX_VERSION: u8 = 24;
 pub(super) const INDEX_VERSION: u8 = if cfg!(crg_full_grammars) {
     FULL_INDEX_VERSION
 } else {

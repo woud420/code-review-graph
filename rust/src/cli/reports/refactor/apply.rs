@@ -1,9 +1,10 @@
 use super::*;
 use crate::cli::wire::diff;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
+mod transaction;
 use std::path::{Component, PathBuf};
 use std::time::{Duration, Instant};
+use transaction::{Change, failure};
 
 struct Preview {
     created: Instant,
@@ -78,6 +79,7 @@ impl Pending {
         }
         let mut diffs = serde_json::Map::new();
         let mut touched = Vec::new();
+        let mut changes = Vec::new();
         let (mut applied, mut skipped) = (0, 0);
         for (file, edits) in &p.edits {
             let Some(path) = paths[file].as_ref() else {
@@ -111,12 +113,9 @@ impl Pending {
                     replacement.extend_from_slice(&[0xef, 0xbb, 0xbf]);
                 }
                 replacement.extend_from_slice(changed.as_bytes());
-                if let Err(err) =
-                    write_if_current(Path::new(file), path, original.as_bytes(), &replacement)
-                {
-                    eprintln!("ERROR: apply_refactor: could not write {file}: {err}");
-                    skipped += count;
-                    continue;
+                match Change::prepare(Path::new(file), path, original.into_bytes(), replacement) {
+                    Ok(change) => changes.push(change),
+                    Err(error) => return Ok(failure(file, &error, &[])),
                 }
             }
             applied += count;
@@ -125,6 +124,9 @@ impl Pending {
         let mut result = if dry {
             json!({"status":"ok","dry_run":true,"applied":0,"edits_applied":applied,"would_modify":touched,"files_modified":[],"diffs":diffs})
         } else {
+            if let Err(error) = Change::commit(changes) {
+                return Ok(error);
+            }
             pending.remove(id);
             json!({"status":"ok","applied":applied,"files_modified":touched,"edits_applied":applied})
         };
@@ -143,22 +145,6 @@ pub(super) fn followed(conn: &Connection) -> Result<BTreeSet<String>> {
     Ok(raw
         .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default())
-}
-fn write_if_current(lexical: &Path, target: &Path, original: &[u8], data: &[u8]) -> Result<()> {
-    let parent = target
-        .parent()
-        .ok_or_else(|| anyhow::anyhow!("missing file parent"))?;
-    let mut temp = tempfile::NamedTempFile::new_in(parent)?;
-    temp.as_file()
-        .set_permissions(fs::metadata(target)?.permissions())?;
-    temp.write_all(data)?;
-    temp.flush()?;
-    ensure!(
-        lexical.canonicalize()? == target && fs::read(target)? == original,
-        "source changed during refactoring"
-    );
-    temp.persist(target)?;
-    Ok(())
 }
 fn replace(source: &str, edits: &[Value]) -> (String, usize, usize) {
     let mut lines: Vec<_> = source.split('\n').map(str::to_owned).collect();

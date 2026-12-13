@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
 from differential import git, new_repo, verify_source
 
 
@@ -22,6 +23,7 @@ def main():
     verify_source(source)
     with tempfile.TemporaryDirectory(prefix="crg-eval-run-") as folder:
         temp=Path(folder).resolve()
+        source = proposal_reference(source, temp, 1249)
         mirror=temp/"mirror"
         new_repo(mirror,{"lib.py":"def double(n):\n    return n * 2\n\ndef main():\n    return double(2)\n"})
         (mirror/"lib.py").write_text((mirror/"lib.py").read_text().replace("double(2)","double(4)"))

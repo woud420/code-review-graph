@@ -47,30 +47,40 @@ pub(super) fn panel(result: &Value, baseline: usize, verified: Option<(usize, us
         return;
     }
     let saved = result["context_savings"]["saved_tokens"]
-        .as_u64()
-        .unwrap_or_default() as usize;
-    let percent = result["context_savings"]["saved_percent"]
-        .as_u64()
+        .as_i64()
         .unwrap_or_default();
-    let returned = baseline.saturating_sub(saved);
+    let percent = result["context_savings"]["saved_percent"]
+        .as_i64()
+        .unwrap_or_default();
+    let returned = (baseline as i64 - saved) as usize;
+    let summary = if saved < 0 {
+        format!(
+            "Cost more:              {:>9} tokens (~{}% more)",
+            grouped(saved.unsigned_abs() as usize),
+            percent.unsigned_abs()
+        )
+    } else {
+        format!(
+            "Saved:                  {:>9} tokens (~{percent}%)",
+            grouped(saved as usize)
+        )
+    };
     let mut lines = vec![
         format!("Full context would be:  {:>9} tokens", grouped(baseline)),
         format!("Graph context used:     {:>9} tokens", grouped(returned)),
-        format!(
-            "Saved:                  {:>9} tokens (~{percent}%)",
-            grouped(saved)
-        ),
+        summary,
     ];
     if let Some((original, returned)) = verified {
-        let saved = original.saturating_sub(returned);
-        let percent = if original == 0 {
-            0
+        let (delta, percent) = usage::difference(original, returned);
+        let direction = if delta < 0 { " more" } else { "" };
+        let comparison = if original == 0 {
+            direction.to_owned()
         } else {
-            (100. * saved as f64 / original as f64).round_ties_even() as usize
+            format!(" (~{}%{direction})", percent.unsigned_abs())
         };
         lines.push(format!(
-            "Verified (tiktoken):    {:>9} tokens (~{percent}%)  [{} → {}]",
-            grouped(saved),
+            "Verified (tiktoken):    {:>9} tokens{comparison}  [{} → {}]",
+            grouped(original.abs_diff(returned)),
             grouped(original),
             grouped(returned)
         ));
@@ -84,7 +94,7 @@ pub(super) fn panel(result: &Value, baseline: usize, verified: Option<(usize, us
         ("review_priorities", "Risk"),
     ] {
         if result[key].as_array().is_some_and(|xs| !xs.is_empty()) {
-            let tokens = super::super::architecture::tokens(&result[key]);
+            let tokens = usage::tokens(&result[key]);
             total += tokens;
             terms.push(format!("{label} {}", compact(tokens)));
         }

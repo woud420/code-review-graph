@@ -1,0 +1,69 @@
+Source: https://github.com/tirth8205/code-review-graph/commit/4e60c080319e507119907a4e2af7077c43ab446d
+License: MIT (see rust/LICENSE)
+
+diff --git a/code_review_graph/parser.py b/code_review_graph/parser.py
+index 5b0726f..e1b0718 100644
+--- a/code_review_graph/parser.py
++++ b/code_review_graph/parser.py
+@@ -1550,0 +1551,7 @@ _FUNCTION_TYPES: dict[str, list[str]] = {
++    # JS/TS/TSX: omit ``arrow_function`` here — arrow functions are anonymous
++    # expressions whose direct ``identifier`` child is a single unparenthesised
++    # parameter (``r => ...``) or an expression body (``() => value``), not a
++    # function name. Named arrow bindings (``const f = () => {}``, class
++    # fields, member assignments) are handled by ``_extract_js_var_functions``,
++    # ``_extract_js_field_function`` and ``_extract_js_member_functions``;
++    # inline callbacks remain part of their enclosing function (#1236).
+@@ -1555 +1561,0 @@ _FUNCTION_TYPES: dict[str, list[str]] = {
+-        "arrow_function",
+@@ -1562 +1567,0 @@ _FUNCTION_TYPES: dict[str, list[str]] = {
+-        "arrow_function",
+@@ -1569 +1573,0 @@ _FUNCTION_TYPES: dict[str, list[str]] = {
+-        "arrow_function",
+@@ -8538,0 +8543,2 @@ class CodeParser:
++        elif language in ("javascript", "typescript", "tsx"):
++            function_types.add("arrow_function")
+@@ -8762,0 +8769,4 @@ class CodeParser:
++        stop_types = set(self._function_types.get(language, []))
++        if language in ("javascript", "typescript", "tsx"):
++            stop_types.add("arrow_function")
++
+@@ -8766,3 +8776 @@ class CodeParser:
+-            if node is not function_node and node.type in self._function_types.get(
+-                language, []
+-            ):
++            if node is not function_node and node.type in stop_types:
+@@ -12515 +12523 @@ class CodeParser:
+-                and node_type == "public_field_definition"
++                and node_type in ("public_field_definition", "field_definition")
+@@ -15113,0 +15122 @@ class CodeParser:
++        rest: list = []
+@@ -15117 +15126 @@ class CodeParser:
+-            elif sub.type in self._JS_FUNC_VALUE_TYPES:
++            elif sub.type in self._JS_FUNC_VALUE_TYPES and func_node is None:
+@@ -15118,0 +15128,2 @@ class CodeParser:
++            elif sub.is_named:
++                rest.append(sub)
+@@ -15158,0 +15170,12 @@ class CodeParser:
++        # Walk non-function siblings (decorators, TS type annotations) in the
++        # outer scope so decorator calls and type references are not dropped
++        # or misattributed to the field function itself.
++        if rest:
++            self._extract_from_tree(
++                _NodeGroup(rest), source, language, file_path, nodes, edges,
++                enclosing_class=enclosing_class,
++                enclosing_func=enclosing_func,
++                import_map=import_map,
++                defined_names=defined_names,
++                _depth=_depth + 1,
++            )
+@@ -23279,0 +23303,10 @@ class CodeParser:
++        # JS/TS arrow functions are anonymous expressions; their direct
++        # ``identifier`` children are a single unparenthesised parameter
++        # (``r => ...``) or an expression body (``() => value``), never a
++        # function name.
++        if (
++            language in ("javascript", "typescript", "tsx")
++            and node.type == "arrow_function"
++        ):
++            return None
++

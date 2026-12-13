@@ -291,8 +291,7 @@ pub(in crate::cli) fn update_brief(
         false,
         Projection::Full,
     )?;
-    let baseline = impact::file_tokens(root, &changed);
-    impact::savings(&mut impact, &conn, root, &changed, "update --brief", "", 0);
+    let baseline = impact::savings(&mut impact, &conn, root, &changed, "update --brief", "", 0);
     if let Some(summary) = impact["summary"].as_str().filter(|s| !s.is_empty()) {
         println!("{summary}");
     }
@@ -339,8 +338,7 @@ pub(in crate::cli) fn print(
             result["details"] = details::build(conn, root, &files, &result, &selected, churn)?;
         }
     }
-    let baseline = impact::file_tokens(root, &files);
-    impact::savings(&mut result, conn, root, &files, "detect-changes", "", 0);
+    let baseline = impact::savings(&mut result, conn, root, &files, "detect-changes", "", 0);
     if brief {
         render::brief(conn, root, &result)?;
         print_panel(root, &files, &result, baseline, verify)?;

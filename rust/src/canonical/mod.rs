@@ -786,8 +786,12 @@ fn begin_edges(tx: &Transaction) -> Result<()> {
 }
 
 fn replace_edges(tx: &Transaction) -> Result<()> {
-    tx.execute_batch("DELETE FROM edges WHERE file_path IN (SELECT file FROM affected);
-            INSERT INTO imported(kind,source,target,path,line,occurrences,extra)
+    tx.execute(
+        "DELETE FROM edges WHERE file_path IN (SELECT file FROM affected)",
+        [],
+    )?;
+    yaml::refresh_helm(tx)?;
+    tx.execute_batch("INSERT INTO imported(kind,source,target,path,line,occurrences,extra)
                 SELECT 'TESTED_BY',e.target,e.source,e.path,e.line,e.occurrences,
                     CASE WHEN json_type(e.extra,'$.bare_call_target') IS NULL THEN e.extra
                          ELSE json_set(json_remove(e.extra,'$.bare_call_target'),'$.bare_tested_by_source',json_extract(e.extra,'$.bare_call_target')) END

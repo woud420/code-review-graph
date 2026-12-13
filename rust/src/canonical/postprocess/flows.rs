@@ -22,6 +22,7 @@ struct Adjacency {
     called: Vec<bool>,
     called_outside_tests: Vec<bool>,
     tested: Vec<bool>,
+    sensitive: Vec<bool>,
     in_test_file: Vec<bool>,
 }
 
@@ -33,21 +34,29 @@ impl Adjacency {
             .map(|(i, n)| (n.qn.as_str(), i))
             .collect();
         let n = nodes.len();
-        let mut test_files = HashMap::new();
-        let in_test_file = nodes
+        let mut files = HashMap::new();
+        let (in_test_file, sensitive) = nodes
             .iter()
             .map(|node| {
-                *test_files
-                    .entry(node.file.as_str())
-                    .or_insert_with(|| test_file(&node.file, repo))
+                let (test, flagged) = *files.entry(node.file.as_str()).or_insert_with(|| {
+                    (
+                        test_file(&node.file, repo),
+                        sensitive_file(repo.map(std::path::Path::new), &node.file),
+                    )
+                });
+                (
+                    test,
+                    flagged || sensitive_symbol(&node.file, &node.qn, &node.name),
+                )
             })
-            .collect();
+            .unzip();
         let mut result = Self {
             out: vec![Vec::new(); n],
             external: vec![0; n],
             called: vec![false; n],
             called_outside_tests: vec![false; n],
             tested: vec![false; n],
+            sensitive,
             in_test_file,
         };
         for edge in edges {
@@ -86,7 +95,10 @@ impl Adjacency {
         {
             return false;
         }
-        let called = if matches!(node.language.as_str(), "ruby" | "java") {
+        let called = if matches!(
+            node.language.as_str(),
+            "ruby" | "java" | "javascript" | "typescript" | "tsx"
+        ) {
             self.called_outside_tests[index]
         } else {
             self.called[index]
@@ -114,16 +126,9 @@ impl Adjacency {
         (path, max_depth)
     }
 
-    fn score(&self, path: &[usize], nodes: &[Node], files: usize, depth: usize) -> f64 {
+    fn score(&self, path: &[usize], files: usize, depth: usize) -> f64 {
         let external: usize = path.iter().map(|&i| self.external[i]).sum();
-        let security = path
-            .iter()
-            .filter(|&&i| {
-                let qn = nodes[i].qn.to_lowercase();
-                let name = nodes[i].name.to_lowercase();
-                SECURITY.iter().any(|w| qn.contains(w) || name.contains(w))
-            })
-            .count();
+        let security = path.iter().filter(|&&i| self.sensitive[i]).count();
         let tested = path.iter().filter(|&&i| self.tested[i]).count();
         let size = path.len() as f64;
         let value = 0.30 * ((files - 1) as f64 / 4.0).min(1.0)
@@ -165,7 +170,7 @@ pub(super) fn store(
             .map(|&i| &nodes[i].file)
             .collect::<HashSet<_>>()
             .len();
-        let score = adj.score(&path, nodes, files, depth);
+        let score = adj.score(&path, files, depth);
         flows.push((score, start, depth, files, path));
     }
     if candidates.is_none() {
@@ -289,7 +294,7 @@ pub fn removed_flow_scores(
             .map(|&i| &nodes[i].file)
             .collect::<HashSet<_>>()
             .len();
-        let score = adj.score(&path, &nodes, files, depth);
+        let score = adj.score(&path, files, depth);
         for i in path.into_iter().filter(|&i| i >= start) {
             *scores.entry(nodes[i].qn.clone()).or_insert(0.0) += score;
         }

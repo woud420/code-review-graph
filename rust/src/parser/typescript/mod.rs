@@ -1,3 +1,4 @@
+mod bindings;
 mod constructors;
 mod modules;
 #[cfg(test)]
@@ -217,7 +218,7 @@ impl<'s> Extractor<'s> {
                 evidence["receiver"] = serde_json::json!(field);
             }
             if let Some(receiver) = evidence["receiver"].as_str()
-                && let Some(ty) = parameter_type(node, receiver, self.source)
+                && let Some(ty) = bindings::parameter_type(node, receiver, self.source)
             {
                 evidence["receiver_type"] = serde_json::json!(ty);
                 evidence["receiver_resolution"] = serde_json::json!("typed_receiver_unresolved");
@@ -235,6 +236,7 @@ impl<'s> Extractor<'s> {
 
     fn walk(&mut self, root: Node<'_>) {
         let mut constructors = Vec::new();
+        let mut scopes = bindings::Scopes::default();
         let mut stack = vec![(root, "<module>".to_owned(), String::new())];
         while let Some((node, mut caller, mut class)) = stack.pop() {
             let mut nested = children(node);
@@ -284,17 +286,8 @@ impl<'s> Extractor<'s> {
                 "function_declaration"
                 | "generator_function_declaration"
                 | "method_definition"
-                | "abstract_method_signature"
-                | "arrow_function" => {
-                    // Upstream names unassigned arrows after their first direct identifier.
-                    // A parenthesized parameter list is a subtree and supplies no such name.
-                    let name = self.binding(node).or_else(|| {
-                        nested
-                            .iter()
-                            .find(|child| child.kind() == "identifier")
-                            .map(|child| self.text(*child))
-                    });
-                    if let Some(name) = name {
+                | "abstract_method_signature" => {
+                    if let Some(name) = self.binding(node) {
                         caller = if node.kind() == "method_definition" {
                             self.method_identity(node, &class, name)
                         } else {
@@ -310,6 +303,16 @@ impl<'s> Extractor<'s> {
                         node.child_by_field_name("value"),
                     ) && function_value(value)
                     {
+                        // Field decorators run in the declaring scope.
+                        if node.kind() != "variable_declarator" {
+                            stack.extend(
+                                nested
+                                    .iter()
+                                    .rev()
+                                    .filter(|&&n| n != value && n != name)
+                                    .map(|&n| (n, "<module>".to_owned(), class.clone())),
+                            );
+                        }
                         let name = self.name(name);
                         caller = if class.is_empty() {
                             name.into()
@@ -323,6 +326,18 @@ impl<'s> Extractor<'s> {
                             .unwrap_or(node);
                         self.symbol(declaration, function_kind(name), &caller);
                         nested = children(value);
+                    }
+                }
+                "assignment_expression" => {
+                    if let Some(left) = node.child_by_field_name("left")
+                        && left.kind() == "member_expression"
+                        && let Some(right) = node.child_by_field_name("right")
+                        && function_value(right)
+                        && let Some(name) = self.reference(left)
+                    {
+                        caller = name;
+                        self.symbol(node, "Function", &caller);
+                        nested = children(right);
                     }
                 }
                 "new_expression" => {
@@ -346,7 +361,8 @@ impl<'s> Extractor<'s> {
                     }
                 }
                 "identifier" | "shorthand_property_identifier" | "type_identifier"
-                    if is_value_or_type_reference(node)
+                    if (is_value_or_type_reference(node)
+                        || bindings::jsx_prop(node, self.source, &mut scopes))
                         && super::reference_name(self.text(node)) =>
                 {
                     self.file.typescript.references.push((
@@ -380,27 +396,8 @@ impl<'s> Extractor<'s> {
                     .map(|child| (child, caller.clone(), class.clone())),
             );
         }
-        self.filter_constructors(constructors);
+        self.filter_constructors(constructors, &mut scopes);
     }
-}
-
-fn parameter_type<'s>(node: Node<'_>, receiver: &str, source: &'s str) -> Option<&'s str> {
-    let mut cursor = node.parent();
-    while let Some(scope) = cursor {
-        if let Some(params) = scope.child_by_field_name("parameters") {
-            for param in children(params) {
-                if param
-                    .child_by_field_name("pattern")
-                    .is_some_and(|id| &source[id.byte_range()] == receiver)
-                {
-                    let ty = param.child_by_field_name("type")?.named_child(0)?;
-                    return (ty.kind() == "type_identifier").then(|| &source[ty.byte_range()]);
-                }
-            }
-        }
-        cursor = scope.parent();
-    }
-    None
 }
 
 fn is_value_or_type_reference(node: Node<'_>) -> bool {

@@ -80,7 +80,7 @@ fn preserves_module_bindings_for_named_default_namespace_and_reexports() {
 }
 
 #[test]
-fn callback_ownership_matches_upstream() {
+fn inline_callbacks_keep_the_enclosing_caller() {
     let file = parse_typescript(
         Path::new("source.ts"),
         "function outer() {\n \
@@ -98,7 +98,7 @@ fn callback_ownership_matches_upstream() {
     assert_eq!(
         callers,
         [
-            ("x", 2),
+            ("outer", 2),
             ("outer", 3),
             ("outer", 4),
             ("outer", 5),
@@ -170,4 +170,43 @@ fn block_scoped_requires_and_import_promises_do_not_bind_module_namespaces() {
     assert_eq!(file.calls.len(), 1);
     assert_eq!(file.calls[0].caller, "setup");
     assert_eq!(file.calls[0].callee, "require");
+}
+
+#[test]
+fn callbacks_preserve_named_arrows_and_lexical_parameter_types() {
+    let file = parse_typescript(
+        Path::new("widget.ts"),
+        r#"
+        class Widget { save = item => fetchItem(item); }
+        router.handle = x => fetchItem(x);
+        function draw(svc: Outer) {
+            items.map((svc: Inner) => svc.run());
+            items.map(svc => svc.run());
+            svc.run();
+        }
+    "#,
+    )
+    .unwrap();
+    let functions: Vec<_> = file
+        .symbols
+        .iter()
+        .filter(|s| s.kind == "Function")
+        .map(|s| s.name.as_str())
+        .collect();
+    assert_eq!(functions, ["Widget.save", "router.handle", "draw"]);
+    let targets: Vec<_> = file
+        .typescript
+        .members
+        .iter()
+        .filter(|(_, name, _, _)| name == "svc.run")
+        .map(|(caller, _, _, extra)| (caller.as_str(), extra["receiver_type"].as_str()))
+        .collect();
+    assert_eq!(
+        targets,
+        [
+            ("draw", Some("Inner")),
+            ("draw", None),
+            ("draw", Some("Outer"))
+        ]
+    );
 }

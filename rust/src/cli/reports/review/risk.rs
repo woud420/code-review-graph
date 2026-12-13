@@ -73,36 +73,12 @@ pub(in crate::cli::reports) fn signals(
         let n = test_count(conn, node)?;
         (0.30 - (n.min(5) as f64 / 5.0) * 0.25, n)
     };
-    let name = qn.to_lowercase();
-    let sensitive = [
-        "auth",
-        "login",
-        "password",
-        "token",
-        "session",
-        "crypt",
-        "secret",
-        "credential",
-        "permission",
-        "sql",
-        "query",
-        "execute",
-        "connect",
-        "socket",
-        "request",
-        "http",
-        "sanitize",
-        "validate",
-        "encrypt",
-        "decrypt",
-        "hash",
-        "sign",
-        "verify",
-        "admin",
-        "privilege",
-    ]
-    .iter()
-    .any(|k| name.contains(k));
+    let sensitive = code_review_graph_rs::canonical::postprocess::security_sensitive(
+        root,
+        text(node, "file_path"),
+        qn,
+        text(node, "name"),
+    );
     let term = |score: f64, count: i64| json!({"score":score,"count":count});
     Ok(
         json!({"flows":term(flows.min(0.25),flow_count),"cross_community":term((cross as f64*0.05).min(0.15),cross),"tests":term(coverage,tests as i64),"security":term(if sensitive{0.2}else{0.0},i64::from(sensitive)),"callers":term((callers as f64/20.).min(0.1),callers),"churn":term((churn as f64/10.).min(1.)*0.15,churn as i64)}),

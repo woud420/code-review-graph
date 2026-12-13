@@ -1,10 +1,11 @@
 mod imports;
 mod package;
+mod receivers;
 mod scopes;
 
 use crate::model::go::{Definition, Selector};
 use crate::model::{Call, ParsedFile, Symbol};
-pub(crate) use imports::package_dir;
+pub(crate) use imports::{local_dir, package_dir};
 use serde_json::{Value, json};
 use std::path::Path;
 use tree_sitter::Node;
@@ -197,6 +198,13 @@ fn calls(
                     raw: raw.clone(),
                     receiver: value.into(),
                     own: binding.is_some(),
+                    origin: if locals.receiver(value) {
+                        None
+                    } else {
+                        locals
+                            .origin(value, n.start_byte())
+                            .or_else(|| receivers::expression(receiver, s))
+                    },
                 });
                 callee = Some(raw);
             }
@@ -266,6 +274,7 @@ pub fn extract(path: &Path, root: Node<'_>, s: &str) -> ParsedFile {
                 let var = param.and_then(|p| field(p, "name", s));
                 let ident = parent.map_or_else(|| name.to_owned(), |p| format!("{p}.{name}"));
                 let details = Definition {
+                    result: receivers::result(n, s),
                     params: receiver
                         .or_else(|| n.child_by_field_name("parameters"))
                         .map(|v| text(v, s).to_owned()),

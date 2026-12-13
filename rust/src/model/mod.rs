@@ -75,6 +75,8 @@ pub struct PythonDefinition {
     pub returns: Option<String>,
     pub modifiers: Option<String>,
     pub bases: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_base: bool,
     #[serde(default)]
     pub decorators: Vec<String>,
 }

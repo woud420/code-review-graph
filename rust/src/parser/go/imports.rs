@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeSet,
     fs,
-    path::{Component, Path},
+    path::{Component, Path, PathBuf},
 };
 
 fn suffix<'a>(import: &'a str, module: &str) -> Option<&'a str> {
@@ -18,6 +18,22 @@ pub(crate) fn package_dir(
     import: &str,
     paths: &BTreeSet<String>,
 ) -> Option<String> {
+    let dir = local_dir(root, file, import, |relative| {
+        paths.iter().any(|p| {
+            Path::new(p).parent() == Some(relative)
+                && p.ends_with(".go")
+                && !p.ends_with("_test.go")
+        })
+    })?;
+    Some(root.join(dir).to_string_lossy().into_owned())
+}
+
+pub(crate) fn local_dir(
+    root: &Path,
+    file: &str,
+    import: &str,
+    exists: impl Fn(&Path) -> bool,
+) -> Option<PathBuf> {
     if !import.split('/').next()?.contains('.')
         || import.starts_with('.')
         || Path::new(import)
@@ -91,12 +107,8 @@ pub(crate) fn package_dir(
         let Ok(relative) = absolute.strip_prefix(root) else {
             continue;
         };
-        if paths.iter().any(|p| {
-            Path::new(p).parent() == Some(relative)
-                && p.ends_with(".go")
-                && !p.ends_with("_test.go")
-        }) {
-            return Some(absolute.to_string_lossy().into_owned());
+        if exists(relative) {
+            return Some(relative.to_owned());
         }
     }
     None

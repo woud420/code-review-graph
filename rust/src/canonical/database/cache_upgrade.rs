@@ -5,13 +5,14 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::fs;
 
-const LEGACY_FULL: [(&str, i64); 6] = [
+const LEGACY_FULL: [(&str, i64); 7] = [
     ("6", 8),
     ("12", 10),
     ("14", 12),
     ("16", 14),
     ("18", 16),
     ("20", 18),
+    ("22", 20),
 ];
 
 #[test]
@@ -87,6 +88,7 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         ("15", 13),
         ("17", 15),
         ("19", 17),
+        ("21", 19),
     ];
     if cfg!(crg_full_grammars) {
         versions.extend(LEGACY_FULL);

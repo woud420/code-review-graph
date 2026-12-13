@@ -77,7 +77,7 @@ pub(in crate::cli) fn record(
         return;
     };
     let mut entry = json!({"v":1,"ts":now().format(TIMESTAMP).to_string(),"tool":LABEL.get().unwrap_or(tool),
-        "baseline_tokens":baseline,"returned_tokens":returned,"saved_tokens":baseline.saturating_sub(returned),
+        "baseline_tokens":baseline,"returned_tokens":returned,"saved_tokens":baseline as i128 - returned as i128,
         "detail_level":if mode == "minimal" { "minimal" } else { "standard" }});
     if let Some((files, depth)) = scope {
         entry["files"] = json!(files);
@@ -169,7 +169,7 @@ impl Entry {
         }
         let ts = value["ts"].as_str()?;
         NaiveDateTime::parse_from_str(ts, TIMESTAMP).ok()?;
-        value["saved_tokens"].as_u64()?;
+        value["saved_tokens"].as_i64()?;
         Some(Self {
             ts: ts.to_owned(),
             tool: value["tool"].as_str()?.to_owned(),

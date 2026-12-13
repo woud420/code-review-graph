@@ -11,6 +11,7 @@ import sys
 import tempfile
 
 from canonical_parity import read_graph
+from language_reference import language_reference
 from differential import git, new_repo, verify_source
 
 
@@ -72,6 +73,7 @@ def main():
         temp = Path(name).resolve()
         root = temp / "repo"
         new_repo(root, files)
+        source = language_reference(source, temp)
         env = {k:v for k,v in os.environ.items() if not k.startswith(("CRG_", "FASTMCP_", "PYTHON"))}
         env.update(CRG_SERIAL_PARSE="1", CRG_HOME=str(temp/"home"), PYTHONDONTWRITEBYTECODE="1")
         for command in ("build", "update"):

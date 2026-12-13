@@ -7,6 +7,8 @@ import sqlite3
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from differential import new_repo, verify_source
 from public_parity import run
 from query_parity import probe
@@ -55,6 +57,7 @@ def check(source, binary):
     verify_source(source)
     with tempfile.TemporaryDirectory(prefix="impact-engines-") as tmp:
         repo = Path(tmp).resolve() / "repo"
+        source = proposal_reference(source, repo.parent, 1249)
         env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "CRG_", "FASTMCP_"))}
         env.update(CRG_HOME=str(repo.parent / "registry"), PYTHONHASHSEED="0")
         reference = [sys.executable, "-B", "-m", "code_review_graph"]

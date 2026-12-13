@@ -7,6 +7,7 @@ from pathlib import Path
 import sqlite3
 import sys
 import tempfile
+from proposal_reference import proposal_reference
 
 from mcp_contract import WireClient
 from public_parity import pinned_reference, run
@@ -85,8 +86,10 @@ def flow_cases(root):
 
 def check(binary, source):
     pinned_reference(source)
-    with tempfile.TemporaryDirectory(prefix="query-parity-") as tmp:
+    # Merged Python scores the word "query" even in a temporary parent directory.
+    with tempfile.TemporaryDirectory(prefix="crg-wire-") as tmp:
         root = Path(tmp).resolve() / "project"
+        source = proposal_reference(source, root.parent, 1249)
         (root / "tests").mkdir(parents=True)
         files = {
             "lib.py": "class Base:\n    def action(self):\n        return job()\n\n"

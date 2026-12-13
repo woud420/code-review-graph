@@ -1,3 +1,4 @@
+mod go;
 mod snapshots;
 use super::{
     Writer, begin_edges, embeddings, evidence, file_hashes, hcl, imports::typescript, postprocess,
@@ -34,15 +35,30 @@ fn is_sql(path: &Path) -> bool {
 
 // Python indexes may have matching file hashes but lack these relationships.
 fn refresh_on_adoption(staging: &Connection, relative: &str, data: &[u8]) -> Result<bool> {
-    if relative.ends_with(".java") {
-        if String::from_utf8_lossy(data).contains("record") {
+    let path = Path::new(relative);
+    match path.extension().and_then(|ext| ext.to_str()) {
+        Some(
+            "cs" | "java" | "cpp" | "cc" | "cxx" | "hpp" | "hxx" | "hh" | "h" | "jsx" | "tsx"
+            | "vue",
+        ) => return Ok(true),
+        Some("py" | "pyi") => {
+            return Ok(staging
+                .prepare_cached(
+                    "SELECT json_array_length(facts,'$.python.receivers') > 0
+                 OR EXISTS(SELECT 1 FROM json_each(facts,'$.python.definitions')
+                           WHERE json_extract(value,'$.module_level') = 0)
+                 FROM files WHERE path=?",
+                )?
+                .query_row([relative], |r| r.get(0))?);
+        }
+        Some("js" | "ts" | "cjs" | "mjs" | "cts" | "mts")
+            if data.windows(2).any(|pair| pair == b"=>") =>
+        {
             return Ok(true);
         }
-        return Ok(staging
-            .prepare_cached(
-                "SELECT EXISTS(SELECT 1 FROM symbols WHERE file=? AND name GLOB '*:S*')",
-            )?
-            .query_row([relative], |row| row.get(0))?);
+        Some("yaml" | "yml") if path.iter().any(|part| part == "templates") => return Ok(true),
+        _ if is_sql(path) && data.contains(&b'$') => return Ok(true),
+        _ => {}
     }
     let mut query = staging.prepare_cached(
         "SELECT json_type(facts,'$.typescript.constructor_modules') IS NOT NULL
@@ -90,6 +106,9 @@ impl Manifest {
                 digest.update(blake3::hash(facts.as_bytes()).as_bytes());
             }
             hashes.insert(path, hash);
+        }
+        if let Some(links) = super::metadata(staging, crate::graph::types::TYPE_BINDINGS)? {
+            digest.update(links.as_bytes());
         }
         Ok(Self {
             digest: digest.finalize().to_hex().to_string(),
@@ -156,10 +175,11 @@ impl Manifest {
         tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected")?;
         let paths = self.hashes.keys().cloned().collect();
         let writer = Writer::new(root, staging, &paths)?;
-        writer.rebind_constructors(tx, full)?;
+        writer.rebind_sources(tx, full, crate::model::typescript::CONSTRUCTOR_BINDINGS)?;
+        writer.rebind_sources(tx, full, crate::graph::types::TYPE_BINDINGS)?;
         if !full {
             expand_dependents(tx)?;
-            go_dependents(tx, root, &self.hashes)?;
+            go::dependents(tx, root, &self.hashes)?;
             // Live indexes refresh aliases immediately. The upstream update command
             // only reparses changed sources and their graph dependents.
             if !matches!(sources, super::Sources::Build { .. }) {
@@ -222,6 +242,32 @@ impl Manifest {
 }
 
 impl Writer<'_> {
+    // A re-export or namespace change may leave the source bytes unchanged. Compare
+    // the staged bindings with the last successfully committed public graph.
+    fn rebind_sources(&self, tx: &Transaction<'_>, full: bool, key: &str) -> Result<()> {
+        use crate::canonical::{metadata, set_metadata};
+
+        let current = metadata(self.staging, key)?.unwrap_or_default();
+        let previous = metadata(tx, key)?.unwrap_or_default();
+        if current == previous {
+            return Ok(());
+        }
+        if !full && !current.is_empty() {
+            let prior: BTreeMap<String, String> = if previous.is_empty() {
+                BTreeMap::new()
+            } else {
+                serde_json::from_str(&previous)?
+            };
+            let mut add = tx.prepare("INSERT OR IGNORE INTO affected VALUES(?)")?;
+            for (file, fingerprint) in serde_json::from_str::<BTreeMap<String, String>>(&current)? {
+                if prior.get(&file) != Some(&fingerprint) {
+                    add.execute([self.root.join(file).to_string_lossy()])?;
+                }
+            }
+        }
+        set_metadata(tx, key, &current)
+    }
+
     fn materialize_affected(
         &self,
         tx: &Transaction<'_>,
@@ -251,34 +297,6 @@ impl Writer<'_> {
     }
 }
 
-fn go_dependents(
-    tx: &Transaction<'_>,
-    root: &Path,
-    files: &BTreeMap<String, String>,
-) -> Result<()> {
-    // Package siblings do not import each other. Even an unresolved call can gain a target.
-    let changes = tx
-        .prepare("SELECT file FROM original_changes WHERE file GLOB '*.go'")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let folders = changes
-        .iter()
-        .filter_map(|f| Path::new(f).parent())
-        .collect::<std::collections::HashSet<_>>();
-    if folders.is_empty() {
-        return Ok(());
-    }
-    let mut add = tx.prepare("INSERT OR IGNORE INTO affected SELECT ?1 WHERE EXISTS(
-        SELECT 1 FROM edges WHERE file_path=?1 AND kind='CALLS' AND json_type(extra,'$.receiver') IS NULL)")?;
-    for file in files.keys().filter(|file| file.ends_with(".go")) {
-        let path = root.join(file);
-        if path.parent().is_some_and(|parent| folders.contains(parent)) {
-            add.execute([path.to_string_lossy()])?;
-        }
-    }
-    Ok(())
-}
-
 fn expand_dependents(tx: &Transaction<'_>) -> Result<()> {
     typescript::dependents(tx)?;
     tx.execute_batch("WITH RECURSIVE deps(file) AS (
@@ -305,6 +323,7 @@ fn manifest_tracks_dbt_context_and_filters_unrecognized_yaml() -> Result<()> {
     let db = Connection::open_in_memory()?;
     db.execute_batch(
         r#"CREATE TABLE files(path TEXT PRIMARY KEY, hash TEXT, facts TEXT);
+        CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL);
         INSERT INTO files VALUES
           ('unused.yml', '1', '{}'),
           ('source.py', '2', '{}'),

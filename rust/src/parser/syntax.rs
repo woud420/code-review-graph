@@ -7,6 +7,39 @@ pub(super) fn field<'s>(node: Node<'_>, key: &str, source: &'s str) -> Option<&'
         .map(|v| &source[v.byte_range()])
 }
 
+// Walk tokens so comments, nested arguments and generic qualifiers do not
+// change the declaration name. Only C# includes arity in its type identity.
+pub(super) fn type_key(ty: Node<'_>, source: &str, csharp: bool) -> String {
+    fn collect(out: &mut String, node: Node<'_>, source: &str, csharp: bool) {
+        match node.kind() {
+            "type_arguments" | "type_argument_list" | "template_argument_list" => {
+                if csharp {
+                    let count = node
+                        .children(&mut node.walk())
+                        .filter(|n| n.kind() == ",")
+                        .count()
+                        + 1;
+                    out.push('`');
+                    out.push_str(&count.to_string());
+                }
+            }
+            "identifier" | "type_identifier" | "namespace_identifier" => {
+                out.push_str(source[node.byte_range()].trim_start_matches('@'));
+            }
+            "." | "::" => out.push('.'),
+            "comment" | "line_comment" | "block_comment" | "annotation" | "marker_annotation" => {}
+            _ => {
+                for child in node.children(&mut node.walk()) {
+                    collect(out, child, source, csharp);
+                }
+            }
+        }
+    }
+    let mut out = String::new();
+    collect(&mut out, ty, source, csharp);
+    out
+}
+
 pub(super) fn direct_target(fun: Node<'_>, source: &str, class: &str) -> Option<String> {
     match fun.kind() {
         "identifier" => Some(source[fun.byte_range()].to_owned()),

@@ -1,8 +1,11 @@
-use super::{Extractor, children};
+use super::{
+    Extractor,
+    bindings::{Local, local_binding},
+};
 use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
-impl Extractor<'_> {
+impl<'s> Extractor<'s> {
     pub(super) fn constructor(&self, node: Node<'_>) -> Option<String> {
         let target = node.child_by_field_name("constructor")?;
         match target.kind() {
@@ -17,7 +20,11 @@ impl Extractor<'_> {
         }
     }
 
-    pub(super) fn filter_constructors(&mut self, sites: Vec<(usize, Node<'_>)>) {
+    pub(super) fn filter_constructors(
+        &mut self,
+        sites: Vec<(usize, Node<'_>)>,
+        scopes: &mut super::bindings::Scopes<'s>,
+    ) {
         if sites.is_empty() {
             return;
         }
@@ -35,7 +42,6 @@ impl Extractor<'_> {
             .filter(|symbol| !self.file.typescript.kinds.contains_key(&symbol.name))
             .map(|symbol| symbol.name.as_str())
             .collect();
-        let mut scopes = HashMap::new();
         let mut sites = sites.into_iter().peekable();
         let mut index = 0;
         let mut removed = 0;
@@ -49,14 +55,14 @@ impl Extractor<'_> {
                 .callee
                 .split_once('.')
                 .map_or((call.callee.as_str(), false), |(base, _)| (base, true));
-            let local = local_binding(node, name, self.source, &mut scopes);
+            let local = local_binding(node, name, self.source, scopes);
             let binding = imports.get(name).filter(|_| local.is_none());
             let visible = if member {
                 binding.is_some_and(|import| import.imported == "*")
             } else {
                 !builtin(name) || binding.is_some() || declarations.contains(name)
             };
-            if !visible || local == Some(Local::Value) {
+            if !visible || matches!(local, Some(Local::Value | Local::Callback)) {
                 removed += 1;
                 return false;
             }
@@ -66,91 +72,6 @@ impl Extractor<'_> {
                 .insert(current - removed, binding.map(|i| i.module.clone()));
             true
         });
-    }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Local {
-    Constructor,
-    Value,
-}
-
-fn local_binding<'s>(
-    node: Node<'_>,
-    name: &str,
-    source: &'s str,
-    scopes: &mut HashMap<usize, HashMap<&'s str, Local>>,
-) -> Option<Local> {
-    for scope in std::iter::successors(node.parent(), |n| n.parent()) {
-        let params = scope
-            .child_by_field_name("parameters")
-            .or_else(|| scope.child_by_field_name("parameter"));
-        if !matches!(
-            scope.kind(),
-            "statement_block" | "for_in_statement" | "for_statement"
-        ) && params.is_none()
-        {
-            continue;
-        }
-        let bindings = scopes.entry(scope.id()).or_insert_with(|| {
-            let mut names = HashMap::new();
-            if let Some(params) = params {
-                bindings_in(params, source, &mut names);
-            } else if scope.kind() == "for_in_statement" {
-                if let Some(left) = scope.child_by_field_name("left") {
-                    bindings_in(left, source, &mut names);
-                }
-            } else {
-                for declaration in children(scope) {
-                    if matches!(
-                        declaration.kind(),
-                        "class_declaration" | "function_declaration"
-                    ) && let Some(id) = declaration.child_by_field_name("name")
-                    {
-                        names.insert(&source[id.byte_range()], Local::Constructor);
-                    }
-                    if !matches!(
-                        declaration.kind(),
-                        "lexical_declaration" | "variable_declaration"
-                    ) {
-                        continue;
-                    }
-                    for binding in children(declaration)
-                        .iter()
-                        .filter_map(|v| v.child_by_field_name("name"))
-                    {
-                        bindings_in(binding, source, &mut names);
-                    }
-                }
-            }
-            names
-        });
-        if let Some(&local) = bindings.get(name) {
-            return Some(local);
-        }
-    }
-    None
-}
-
-fn bindings_in<'s>(node: Node<'_>, source: &'s str, names: &mut HashMap<&'s str, Local>) {
-    let mut stack = vec![node];
-    while let Some(pattern) = stack.pop() {
-        match pattern.kind() {
-            "identifier" | "shorthand_property_identifier_pattern" => {
-                names.insert(&source[pattern.byte_range()], Local::Value);
-            }
-            "formal_parameters" | "object_pattern" | "array_pattern" | "rest_pattern" => {
-                stack.extend(children(pattern))
-            }
-            "required_parameter" | "optional_parameter" => {
-                stack.extend(pattern.child_by_field_name("pattern"))
-            }
-            "assignment_pattern" | "object_assignment_pattern" => {
-                stack.extend(pattern.child_by_field_name("left"))
-            }
-            "pair_pattern" => stack.extend(pattern.child_by_field_name("value")),
-            _ => {}
-        }
     }
 }
 

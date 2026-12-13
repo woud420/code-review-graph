@@ -322,8 +322,11 @@ pub fn render(
     let saved = &report["context_savings"];
     if truth(&saved["saved_tokens"]) && !saved["saved_percent"].is_null() {
         lines.push(String::new());
-        lines.push(format!("**Token savings:** this graph-backed report used ~{} fewer tokens (~{}%) than reading every changed file in full (estimated, chars/4 approximation).",
-            grouped(score(&saved["saved_tokens"])? as i64),score(&saved["saved_percent"])? as i64));
+        let delta = score(&saved["saved_tokens"])? as i64;
+        let direction = if delta < 0 { "more" } else { "fewer" };
+        let percent = (score(&saved["saved_percent"])? as i64).unsigned_abs();
+        lines.push(format!("**Token savings:** this graph-backed report used ~{} {direction} tokens (~{percent}%) than reading every changed file in full (estimated, chars/4 approximation).",
+            grouped(delta.saturating_abs())));
     }
     if truth(&report["functions_truncated"]) {
         lines.push(String::new());

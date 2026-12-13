@@ -125,8 +125,16 @@ upstream-surface:
 released-contract:
 	"$(PYTHON)" -B rust/tests/released_cli_contract.py --upstream "$(REFERENCE)" --binary "$(TARGET_DIR)/debug/code-review-graph" --report "$(PARITY_REPORT_DIR)/released-cli.json"
 
+NATIVE_CASES := native_review native_frontend native_receivers native_languages
+NATIVE_TARGETS := $(addprefix compare-,$(NATIVE_CASES))
+.PHONY: native-regressions $(NATIVE_TARGETS)
+native-regressions: $(NATIVE_TARGETS)
+
+$(NATIVE_TARGETS): compare-%: parity-binary
+	"$(PYTHON)" -B rust/tests/$*.py --binary "$(NATIVE_CLI)"
+
 cutover:
-	$(MAKE) -k parity action-render-parity public-parity graph-parity fixture-parity rust-parity upstream-surface released-contract
+	$(MAKE) -k native-regressions parity action-render-parity public-parity graph-parity fixture-parity rust-parity upstream-surface released-contract
 
 .PHONY: svg-parity
 SVG_TARGET_DIR ?= $(TARGET_DIR)/svg

@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 import yaml
 
 from action_artifact import compare_validators
@@ -30,6 +32,7 @@ def main():
     assert "cargo install --locked --path rust" in installer["run"]
     with tempfile.TemporaryDirectory(prefix="crg-action-runtime-") as tmp:
         folder = Path(tmp).resolve()
+        signed = proposal_reference(upstream, folder, 1249)
         repo, tools = folder/"consumer", folder/"bin"
         repo.mkdir()
         tools.mkdir()
@@ -70,7 +73,7 @@ def main():
             step("Render markdown report")
             assert "RENDER_STATUS=0\n" in (folder/"env").read_text()
             assert (folder/"outputs").read_text().splitlines()[-1] == f"comment-file={folder}/crg-comment.md"
-            reference = [sys.executable,"-B",str(upstream/"scripts/render_pr_comment.py")]
+            reference = [sys.executable,"-B",str(signed/"scripts/render_pr_comment.py")]
             if detail: reference += ["--details",detail]
             expected = subprocess.run(reference,input=data,cwd=repo,env=env,check=True,capture_output=True).stdout
             assert expected==(folder/"crg-comment.md").read_bytes()

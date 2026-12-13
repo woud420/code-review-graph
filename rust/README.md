@@ -115,11 +115,42 @@ The [environment variables](../README.md#environment-variables) apply to the nat
 
 Run `code-review-graph update --repo .` once to refresh an existing native index. The public SQLite schema stays at v15. Updating an index created with the full grammar pack still requires that pack.
 
+### Native build 2.4.0.3
+
+- Go uses declared receivers and constructor returns across packages. Python
+  follows annotated returns and C3 method order when the hierarchy is known.
+  Incomplete or ambiguous evidence can leave a call unresolved.
+- C#, Java and C++ bind base types using scope and generic identity. C# also
+  recognizes more test attributes, explicit constructors and signature types.
+  Local `var` inference requires a named type in `new Type(...)`.
+- An inline JavaScript arrow keeps the enclosing caller. JSX handlers and
+  Python callbacks can prevent false dead-code reports without adding calls.
+  Test callers do not disqualify a frontend flow root.
+- Helm templates using `.Values` link to the closest chart's defaults.
+  PostgreSQL procedures include the closing dollar quote in their span.
+
+Run `code-review-graph update` after upgrading. The first update refreshes
+outdated native facts. The public SQLite schema stays at version 15.
+
+Rename stages all writes before replacement. If replacement fails, it tries to
+restore prior files and keeps the preview. Check `files_not_restored` for
+concurrent edits before retrying. A crash or a concurrent writer can still
+interrupt a multi-file rename.
+
 ## Verification
 
 The gate checks the [registered stdio transport](https://github.com/tirth8205/code-review-graph/pull/1239) against the released HTTP behavior and the [external review directory](https://github.com/tirth8205/code-review-graph/pull/1248) against the released `CRG_DATA_DIR` behavior. Their help pages and the additional flag are reported separately. Native tests cover [home-directory discovery](https://github.com/tirth8205/code-review-graph/pull/1264) and [dotted TypeScript configuration names](https://github.com/tirth8205/code-review-graph/pull/1200).
 
-The default reference is merged Python. The Java corpus uses the parser from [#1247](https://github.com/tirth8205/code-review-graph/commit/6c28fca8a5ddfd294fa6bd5b13228f661f597fc8). The multilingual and script fixture comparisons use [#1256](https://github.com/tirth8205/code-review-graph/commit/010ce86332d6b74bb931852dfaef08c67747001c). These tests apply the upstream diffs from `rust/tests/proposals` to temporary copies of the verified package and check each resulting parser by SHA-256. The reference checkout stays unchanged. The patches and Python tests are excluded from native archives.
+The default reference is merged Python. The Java corpus uses the parser from [#1247](https://github.com/tirth8205/code-review-graph/commit/6c28fca8a5ddfd294fa6bd5b13228f661f597fc8). The multilingual and script fixture comparisons use [#1256](https://github.com/tirth8205/code-review-graph/commit/010ce86332d6b74bb931852dfaef08c67747001c). The inline arrow cases use [#1238](https://github.com/tirth8205/code-review-graph/commit/4e60c080319e507119907a4e2af7077c43ab446d). Signed token reports use [#1249](https://github.com/tirth8205/code-review-graph/commit/2e074c466f256d9db6d0394004a4568c7597cc95). The gate applies selected upstream diffs from `rust/tests/proposals` to temporary copies of the verified package and checks the resulting files by SHA-256. The reference checkout stays unchanged. The patches and Python tests are excluded from native archives.
+
+Run `make native-regressions` for the four native suites included in `make cutover`.
+They exercise the CLI and MCP directly, including retry after a failed write,
+checkout-independent scores, search under test-heavy results and incremental
+edits. For graph changes ahead of upstream, `python_callback_reference.py`
+derives callback and return evidence from Python's AST. `language_reference.py`
+specifies the expected type and span changes in the pinned fixtures. These
+inputs go through the reference writer before comparing graph projections.
+The released CLI contract still runs against the unmodified Python package.
 
 Go keeps package and lexical evidence in the private cache where possible to preserve the released metadata contract. The Go comparison still uses merged Python. Native tests cover the additional behavior from #1263. Run `make compare-language_resolution_parity` to adopt a merged Python database, delete and restore definitions, compare incremental updates against fresh native builds, and check CLI and MCP answers.
 

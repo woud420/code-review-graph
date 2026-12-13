@@ -9,6 +9,7 @@ import sys
 import tempfile
 
 from differential import git, new_repo, write_tree
+from proposal_reference import proposal_reference
 from public_parity import pinned_reference, run
 
 
@@ -16,6 +17,7 @@ def check(binary, source):
     pinned_reference(source)
     with tempfile.TemporaryDirectory(prefix="crg-discovery-") as folder:
         base = Path(folder).resolve()
+        source = proposal_reference(source, base, 1249)
         root = base / "project"
         files = {"app.py": "def app(): return 1\n"}
         new_repo(root, {**files, ".gitignore": ".code-review-graph/\n"})

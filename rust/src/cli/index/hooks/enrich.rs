@@ -203,7 +203,7 @@ fn enrich(event: &Value) -> Result<Option<String>> {
             return Ok(None);
         };
         let mut ids = Vec::new();
-        for (id, _) in crate::cli::search::fts(&db, text, None, 8, false)? {
+        for (id, _) in crate::cli::search::fts(&db, text, 8)? {
             if !db.query_row(
                 "SELECT coalesce(is_test,0) FROM nodes WHERE id=?",
                 [id],

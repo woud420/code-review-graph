@@ -1,10 +1,16 @@
-use super::{children, field, first, text};
+use super::{children, field, first, receivers, text};
+use crate::model::go::Origin;
 use std::{collections::HashMap, ops::Range};
 use tree_sitter::Node;
 
+struct Local {
+    range: Range<usize>,
+    origin: Option<Origin>,
+}
+
 #[derive(Default)]
 pub(super) struct Bindings<'s> {
-    names: HashMap<&'s str, Vec<Range<usize>>>,
+    names: HashMap<&'s str, Vec<Local>>,
     receiver: Option<(&'s str, usize)>,
 }
 
@@ -14,6 +20,7 @@ impl<'s> Bindings<'s> {
     }
 
     fn bind(&mut self, n: Node<'_>, field: &str, range: Range<usize>, s: &'s str) {
+        let origin = receivers::binding(n, s);
         let mut insert = |id: Node<'_>| {
             if matches!(id.kind(), "identifier" | "type_identifier") {
                 let name = text(id, s);
@@ -21,7 +28,10 @@ impl<'s> Bindings<'s> {
                 if n.kind() == "short_var_declaration" && self.receiver == Some((name, range.end)) {
                     return;
                 }
-                self.names.entry(name).or_default().push(range.clone());
+                self.names.entry(name).or_default().push(Local {
+                    range: range.clone(),
+                    origin: origin.clone(),
+                });
             }
         };
         for item in n.children_by_field_name(field, &mut n.walk()) {
@@ -50,10 +60,10 @@ impl<'s> Bindings<'s> {
             while let Some(part) = stack.pop() {
                 if part.kind() == "type_arguments" {
                     for arg in children(part) {
-                        self.names
-                            .entry(text(arg, s))
-                            .or_default()
-                            .push(body.byte_range());
+                        self.names.entry(text(arg, s)).or_default().push(Local {
+                            range: body.byte_range(),
+                            origin: None,
+                        });
                     }
                 } else {
                     stack.extend(children(part));
@@ -104,13 +114,19 @@ impl<'s> Bindings<'s> {
     }
 
     pub(super) fn shadows(&mut self, name: &str, offset: usize) -> bool {
-        let Some(ranges) = self.names.get_mut(name) else {
-            return false;
-        };
+        self.local(name, offset).is_some()
+    }
+
+    pub(super) fn origin(&mut self, name: &str, offset: usize) -> Option<Origin> {
+        self.local(name, offset)?.origin.clone()
+    }
+
+    fn local(&mut self, name: &str, offset: usize) -> Option<&Local> {
+        let ranges = self.names.get_mut(name)?;
         // Calls are visited in byte order.
-        while ranges.last().is_some_and(|range| range.end <= offset) {
+        while ranges.last().is_some_and(|range| range.range.end <= offset) {
             ranges.pop();
         }
-        ranges.iter().rev().any(|r| r.contains(&offset))
+        ranges.iter().rev().find(|r| r.range.contains(&offset))
     }
 }

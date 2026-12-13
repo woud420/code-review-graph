@@ -9,6 +9,7 @@ mod cpp;
 pub(super) mod flow_changes;
 mod flows;
 pub use flows::{RemovedFlowNode, conventional_entry, removed_flow_scores};
+pub use patterns::security_sensitive;
 mod fts;
 mod java;
 mod patterns;

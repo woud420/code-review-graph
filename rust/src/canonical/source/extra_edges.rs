@@ -1,3 +1,5 @@
+mod callbacks;
+
 use super::{field, import_target, text};
 use crate::canonical::imports::rust;
 use crate::model::ParsedFile;
@@ -7,6 +9,7 @@ use tree_sitter::Node;
 
 #[derive(Default)]
 pub(in crate::canonical) struct ExtraEdges {
+    scopes: callbacks::Scopes,
     references: Vec<(Option<usize>, String, usize)>,
     defined: BTreeSet<String>,
     imported: BTreeMap<String, (String, String)>,
@@ -22,9 +25,12 @@ impl ExtraEdges {
         if !matches!(language, "python" | "rust") {
             return facts;
         }
-        let mut pending = vec![(root, None)];
-        while let Some((node, owner)) = pending.pop() {
+        let mut pending = vec![(root, None, None)];
+        while let Some((node, owner, parent)) = pending.pop() {
             let line = node.start_position().row + 1;
+            if language == "python" {
+                facts.scopes.visit(node, parent, owner, source);
+            }
             let mut owner = owner;
             match node.kind() {
                 "function_item"
@@ -32,7 +38,7 @@ impl ExtraEdges {
                 | "enum_item"
                 | "trait_item"
                 | "struct_item" => {
-                    if node.parent() == Some(root)
+                    if parent == Some(root)
                         && let Some(name) = field(node, "name", source)
                     {
                         facts.defined.insert(name.to_owned());
@@ -41,7 +47,7 @@ impl ExtraEdges {
                         .then_some(line);
                 }
                 "function_definition" | "class_definition" => {
-                    let mut parent = node.parent();
+                    let mut parent = parent;
                     if parent.is_some_and(|n| n.kind() == "decorated_definition") {
                         parent = parent.and_then(|n| n.parent());
                     }
@@ -87,10 +93,19 @@ impl ExtraEdges {
                         );
                     }
                 }
+                "attribute"
+                    if language == "python"
+                        && field(node, "object", source) == Some("self")
+                        && callbacks::value_position(node, parent) =>
+                {
+                    if let Some(name) = field(node, "attribute", source) {
+                        facts.references.push((owner, format!("self.{name}"), line));
+                    }
+                }
                 "identifier"
-                    if (language == "python" && in_value_position(node))
+                    if (language == "python" && callbacks::value_position(node, parent))
                         || (language == "rust"
-                            && node.parent().is_some_and(|p| {
+                            && parent.is_some_and(|p| {
                                 matches!(p.kind(), "arguments" | "argument_list" | "array" | "list")
                             })) =>
                 {
@@ -99,14 +114,14 @@ impl ExtraEdges {
                         facts.references.push((owner, name.to_owned(), line));
                     }
                 }
-                "use_declaration" if language == "rust" && node.parent() == Some(root) => {
+                "use_declaration" if language == "rust" && parent == Some(root) => {
                     for (alias, original) in rust::bindings(node, source) {
                         if alias != "*" {
                             facts.rust_imports.entry(alias).or_insert(original);
                         }
                     }
                 }
-                "mod_item" if node.parent() == Some(root) => {
+                "mod_item" if parent == Some(root) => {
                     crate::parser::rust::add_inline_items(node, source, &mut facts.rust_inline);
                 }
                 "impl_item" => {
@@ -126,7 +141,10 @@ impl ExtraEdges {
                 _ => {}
             }
             let mut c = node.walk();
-            pending.extend(node.named_children(&mut c).map(|child| (child, owner)));
+            pending.extend(
+                node.named_children(&mut c)
+                    .map(|child| (child, owner, Some(node))),
+            );
         }
         facts
     }
@@ -202,7 +220,27 @@ impl ExtraEdges {
             .collect();
         let mut out = Vec::new();
         for (owner, name, line) in &self.references {
-            let target = if self.defined.contains(name) {
+            let target = if let Some(method) = name.strip_prefix("self.") {
+                let Some(parent) = owner
+                    .and_then(|line| symbols.get(&line))
+                    .and_then(|symbol| facts.python.definitions.get(*symbol))
+                    .and_then(|def| def.parent.as_deref())
+                else {
+                    continue;
+                };
+                let member = format!("{parent}.{method}");
+                if !facts.python.definitions.contains_key(&member)
+                    || facts.python.ambiguities.contains(&member)
+                {
+                    continue;
+                }
+                format!("{path}::{member}")
+            } else if let Some(binding) = owner.and_then(|line| self.scopes.nested(line, name)) {
+                let Some(symbol) = binding.and_then(|line| symbols.get(&line)) else {
+                    continue;
+                };
+                format!("{path}::{symbol}")
+            } else if self.defined.contains(name) {
                 format!("{path}::{name}")
             } else if let Some(original) = self.rust_imports.get(name) {
                 project
@@ -260,21 +298,5 @@ impl ExtraEdges {
             out.push(("IMPLEMENTS", format!("{path}::{ty}"), target, *line));
         }
         out
-    }
-}
-
-fn in_value_position(node: Node<'_>) -> bool {
-    let Some(p) = node.parent() else {
-        return false;
-    };
-    match p.kind() {
-        "argument_list" | "list" => true,
-        "pair" | "keyword_argument" => p.child_by_field_name("value") == Some(node),
-        "assignment" | "augmented_assignment" => {
-            p.child_by_field_name("right") == Some(node)
-                && p.child_by_field_name("left")
-                    .is_some_and(|l| matches!(l.kind(), "attribute" | "subscript"))
-        }
-        _ => false,
     }
 }

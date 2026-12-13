@@ -10,6 +10,7 @@ from canonical_parity import read_graph
 from csharp_parity import check_project_updates, corpus as csharp_corpus
 from differential import git, new_repo, verify_source
 from mcp_contract import WireClient
+from language_reference import language_reference
 from python_import_counts import check_python_imports
 from scoped_resolution_cases import compare_scoped
 
@@ -55,7 +56,7 @@ def main():
             },
         )
         env = os.environ | {
-            "PYTHONPATH": str(upstream),
+            "PYTHONPATH": str(language_reference(upstream, base)),
             "CRG_HOME": str(base / "registry"),
             "PYTHONDONTWRITEBYTECODE": "1",
             "CRG_PARSE_EXECUTOR": "serial",

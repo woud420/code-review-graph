@@ -55,6 +55,110 @@ impl<'a> Writer<'a> {
         self.write_dependencies(tx, relative, path, facts, source, returns)
     }
 
+    fn write_syntax_edges(
+        &self,
+        tx: &Transaction<'_>,
+        relative: &str,
+        path: &str,
+        facts: &ParsedFile,
+        language: &str,
+    ) -> Result<()> {
+        if facts.syntax.edges.is_empty() {
+            return Ok(());
+        }
+        let Self {
+            root,
+            paths,
+            staging,
+            ..
+        } = self;
+        let full_path = Path::new(path);
+        let type_links = crate::graph::types::read(staging, relative, &facts.syntax.edges)?;
+        let mut insert = tx.prepare_cached(
+            "INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?)
+             ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1",
+        )?;
+        for (idx, e) in facts.syntax.edges.iter().enumerate() {
+            if let Some(bound) = type_links.get(&idx) {
+                let mut extra = e.extra.clone();
+                if let Some(fields) = extra.as_object_mut() {
+                    fields.remove("csharp_scopes");
+                    fields.remove("scope");
+                    fields.remove("wildcard_base");
+                }
+                let target = match bound {
+                    Some((file, name)) => qualified(&root.join(file).to_string_lossy(), name),
+                    None if e.kind == "REFERENCES" => continue,
+                    None => e.target.clone(),
+                };
+                if e.kind == "INHERITS" {
+                    extra["base_type"] = serde_json::json!(e.target);
+                }
+                insert.execute(params![
+                    e.kind,
+                    qualified(path, &e.owner),
+                    target,
+                    path,
+                    e.line as i64,
+                    extra.to_string()
+                ])?;
+                continue;
+            }
+            let reference = ((language == "vbnet"
+                && matches!(e.kind.as_str(), "IMPLEMENTS" | "INHERITS")
+                && e.extra.get("vbnet_unresolved").is_none())
+                || e.kind == "REFERENCES"
+                    && matches!(language, "julia" | "verilog")
+                    && facts.syntax.declarations.contains_key(&e.target))
+            .then(|| qualified(path, &e.target));
+            let robot = (language == "robot" && e.extra["robot_setting"] == "resource")
+                .then(|| crate::parser::extensions::robot::resource(full_path, &e.target));
+            let snippet = (language == "liquid" && e.kind == "IMPORTS_FROM")
+                .then(|| {
+                    crate::parser::extensions::liquid::snippet(root, relative, &e.target, paths)
+                })
+                .flatten();
+            let relative_import = e.kind == "IMPORTS_FROM"
+                && (matches!(language, "nix" | "xslt" | "html")
+                    || (language == "zig" && e.target.ends_with(".zig")));
+            let local = relative_import
+                .then(|| full_path.parent()?.join(&e.target).canonicalize().ok())
+                .flatten()
+                .filter(|p| {
+                    p.is_file()
+                        && (language != "xslt"
+                            || p.strip_prefix(root)
+                                .ok()
+                                .and_then(Path::to_str)
+                                .is_some_and(|r| paths.contains(r)))
+                })
+                .map(|p| p.to_string_lossy().into_owned());
+            let php = (language == "php" && e.kind == "IMPORTS_FROM")
+                .then(|| {
+                    crate::parser::php::imports::local_file(root, relative, &e.target, |p| {
+                        paths.contains(p)
+                    })
+                })
+                .flatten()
+                .map(|f| root.join(f).to_string_lossy().into_owned());
+            insert.execute(params![
+                e.kind,
+                qualified(path, &e.owner),
+                robot
+                    .as_deref()
+                    .or(snippet.as_deref())
+                    .or(php.as_deref())
+                    .or(local.as_deref())
+                    .or(reference.as_deref())
+                    .unwrap_or(&e.target),
+                path,
+                e.line as i64,
+                e.extra.to_string()
+            ])?;
+        }
+        Ok(())
+    }
+
     fn write_dependencies(
         &self,
         tx: &Transaction<'_>,
@@ -98,47 +202,7 @@ impl<'a> Writer<'a> {
             }
             import_edge(tx, path, &target, site.line, &extra, 1)?;
         }
-        for e in &facts.syntax.edges {
-            let reference = ((source.language == "vbnet"
-                && matches!(e.kind.as_str(), "IMPLEMENTS" | "INHERITS")
-                && e.extra.get("vbnet_unresolved").is_none())
-                || e.kind == "REFERENCES"
-                    && matches!(source.language, "julia" | "verilog")
-                    && facts.syntax.declarations.contains_key(&e.target))
-            .then(|| qualified(path, &e.target));
-            let robot = (source.language == "robot" && e.extra["robot_setting"] == "resource")
-                .then(|| crate::parser::extensions::robot::resource(full_path, &e.target));
-            let snippet = (source.language == "liquid" && e.kind == "IMPORTS_FROM")
-                .then(|| {
-                    crate::parser::extensions::liquid::snippet(root, relative, &e.target, paths)
-                })
-                .flatten();
-            let relative_import = e.kind == "IMPORTS_FROM"
-                && (matches!(source.language, "nix" | "xslt" | "html")
-                    || (source.language == "zig" && e.target.ends_with(".zig")));
-            let local = relative_import
-                .then(|| full_path.parent()?.join(&e.target).canonicalize().ok())
-                .flatten()
-                .filter(|p| {
-                    p.is_file()
-                        && (source.language != "xslt"
-                            || p.strip_prefix(root)
-                                .ok()
-                                .and_then(Path::to_str)
-                                .is_some_and(|r| paths.contains(r)))
-                })
-                .map(|p| p.to_string_lossy().into_owned());
-            let php = (source.language == "php" && e.kind == "IMPORTS_FROM")
-                .then(|| {
-                    crate::parser::php::imports::local_file(root, relative, &e.target, |p| {
-                        paths.contains(p)
-                    })
-                })
-                .flatten()
-                .map(|f| root.join(f).to_string_lossy().into_owned());
-            tx.prepare_cached("INSERT INTO imported(kind,source,target,path,line,extra) VALUES(?,?,?,?,?,?) ON CONFLICT DO UPDATE SET extra=excluded.extra,occurrences=occurrences+1")?
-                .execute(params![e.kind, qualified(path,&e.owner), robot.as_deref().or(snippet.as_deref()).or(php.as_deref()).or(local.as_deref()).or(reference.as_deref()).unwrap_or(&e.target), path, e.line as i64, e.extra.to_string()])?;
-        }
+        self.write_syntax_edges(tx, relative, path, facts, source.language)?;
         for (line, module) in &facts.cfamily.imports {
             edge(tx, "IMPORTS_FROM", path, module, path, *line, None)?;
         }
@@ -570,11 +634,6 @@ fn write_symbols(
                 symbol.start_line,
                 None,
             )?;
-        }
-        if let Some(d) = cc {
-            for base in &d.bases {
-                edge(tx, "INHERITS", &qn, base, path, symbol.start_line, None)?;
-            }
         }
         if let Some(bases) = facts.typescript.bases.get(&symbol.name) {
             for base in bases {

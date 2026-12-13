@@ -23,10 +23,16 @@ pub(crate) struct Package {
     pub name: String,
     pub constrained: bool,
     pub functions: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub aliases: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub interfaces: Vec<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct Definition {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) result: Option<String>,
     pub params: Option<String>,
     pub doc: Option<String>,
     pub extra: Value,
@@ -39,6 +45,14 @@ pub struct Selector {
     pub(crate) raw: String,
     pub(crate) receiver: String,
     pub own: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) origin: Option<Origin>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) enum Origin {
+    Typed(String),
+    Returned(String),
 }
 
 impl GoFacts {

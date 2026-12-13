@@ -16,6 +16,8 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from differential import UPSTREAM_REV, git, verify_source
 from mcp_contract import QUERY_CASES, REVIEW_CASES, inspect
 import installer_preview
@@ -309,6 +311,7 @@ def reference_witnesses(life, seeded, wire, inventory):
 def capture(args, temp):
     source = args.upstream.resolve()
     pinned_reference(source)
+    source = proposal_reference(source, temp, 1249)
     reference = [args.python, "-m", "code_review_graph"]
     ref_daemon = [args.python, "-c", "from code_review_graph.daemon_cli import main; main()"]
     candidate = [str(args.binary.resolve(strict=True))]

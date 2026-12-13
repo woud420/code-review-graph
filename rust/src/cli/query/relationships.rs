@@ -65,6 +65,7 @@ pub(super) fn inherits(conn: &Connection, selected: &Value) -> Result<Vec<Pair>>
     let name = text(selected, "name");
     let lang = text(selected, "language");
     let mut result = Vec::new();
+    let mut seen = HashSet::new();
     for (lookup, inferred) in [(qn, false), (name, true)] {
         let ambiguous = inferred
             && nodes(conn, "name=?1 AND kind IN ('Class','Type')", name)?
@@ -78,6 +79,9 @@ pub(super) fn inherits(conn: &Connection, selected: &Value) -> Result<Vec<Pair>>
             edges.sort_by_key(|e| e.wire["id"].as_i64());
         }
         for edge in edges {
+            if inferred && edge.extra.get("base_key").is_some() {
+                continue;
+            }
             let Some(mut row) = nodes(conn, "qualified_name=?1", &edge.source)?.pop() else {
                 continue;
             };
@@ -86,6 +90,9 @@ pub(super) fn inherits(conn: &Connection, selected: &Value) -> Result<Vec<Pair>>
             }
             if ambiguous {
                 row["inferred_by"] = json!("bare_name");
+            }
+            if !seen.insert(edge.source.clone()) {
+                continue;
             }
             result.push(Pair {
                 key: edge.source,

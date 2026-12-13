@@ -1,4 +1,5 @@
 mod calls;
+mod signatures;
 use crate::model::{
     ParsedFile, Symbol,
     syntax::{Definition, Edge},
@@ -11,7 +12,7 @@ fn children(n: Node<'_>) -> Vec<Node<'_>> {
     n.named_children(&mut n.walk()).collect()
 }
 fn child<'t>(n: Node<'t>, kind: &str) -> Option<Node<'t>> {
-    children(n).into_iter().find(|c| c.kind() == kind)
+    n.named_children(&mut n.walk()).find(|c| c.kind() == kind)
 }
 fn text<'s>(n: Node<'_>, s: &'s str) -> &'s str {
     &s[n.byte_range()]
@@ -55,7 +56,7 @@ fn scopes(n: Node<'_>, s: &str) -> Vec<(String, i64)> {
             names.push(p);
         }
         if p.parent().is_none() && names.is_empty() {
-            for c in children(p) {
+            for c in p.named_children(&mut p.walk()) {
                 if c.start_byte() >= n.start_byte()
                     || c.kind() == "namespace_declaration"
                     || is_type(c)
@@ -86,6 +87,7 @@ struct Input<'s> {
     source: &'s str,
     fields: HashMap<(String, String), String>,
     namespaces: Vec<String>,
+    overloaded: HashMap<usize, usize>,
 }
 pub fn extract(n: Node<'_>, s: &str) -> ParsedFile {
     let mut input = Input {
@@ -93,9 +95,10 @@ pub fn extract(n: Node<'_>, s: &str) -> ParsedFile {
         source: s,
         fields: Default::default(),
         namespaces: Vec::new(),
+        overloaded: signatures::overloaded(n, s),
     };
     input.declarations(n, "");
-    input.calls(n, "", "<module>", &mut HashMap::new());
+    input.calls(n, "", "<module>", &mut vec![HashMap::new()]);
     if !input.namespaces.is_empty() {
         input.file.syntax.file = json!({"csharp_namespaces":input.namespaces});
     }
@@ -112,13 +115,20 @@ impl Input<'_> {
         });
     }
     fn type_name(&self, n: Node<'_>, class: &str) -> String {
-        let scope = scopes(n, self.source);
-        let owner = if class.is_empty() { &scope[0].0 } else { class };
-        join(owner, &named(n, "name", self.source).unwrap_or_default())
+        let mut name = named(n, "name", self.source).unwrap_or_default();
+        if let Some(count) = self.overloaded.get(&n.id()) {
+            name.push('`');
+            name.push_str(&count.to_string());
+        }
+        if class.is_empty() {
+            join(&scopes(n, self.source)[0].0, &name)
+        } else {
+            join(class, &name)
+        }
     }
     fn declarations(&mut self, n: Node<'_>, class: &str) {
         let s = self.source;
-        let mut nested = class.to_owned();
+        let mut nested = None;
         if matches!(
             n.kind(),
             "namespace_declaration" | "file_scoped_namespace_declaration"
@@ -145,6 +155,7 @@ impl Input<'_> {
                 extra,
             );
         }
+        self.signature(n, class);
         if is_type(n) || is_method(n) {
             let identity = self.type_name(n, class);
             let decorators: Vec<_> = children(n)
@@ -156,23 +167,39 @@ impl Input<'_> {
                 .collect();
             let mut extra = json!({"csharp_namespace":scopes(n,s)[0].0});
             let kind = if is_type(n) {
-                nested = identity.clone();
-                if let Some(types) = child(n, "type_parameter_list") {
-                    extra["csharp_arity"] = json!(
-                        children(types)
-                            .iter()
-                            .filter(|v| v.kind() == "type_parameter")
-                            .count()
-                    );
+                nested = Some(identity.clone());
+                if let Some(arity) = signatures::arity(n) {
+                    extra["csharp_arity"] = arity.into();
+                    if self.overloaded.contains_key(&n.id()) {
+                        self.file.syntax.custom_names.insert(
+                            identity.clone(),
+                            crate::model::LexicalName {
+                                name: named(n, "name", s).unwrap_or_default(),
+                                parent: identity
+                                    .rsplit_once('.')
+                                    .map(|(owner, _)| owner.to_owned()),
+                            },
+                        );
+                    }
                 }
                 if n.kind() != "enum_declaration"
                     && let Some(bases) = child(n, "base_list")
                 {
                     for b in children(bases)
                         .into_iter()
-                        .filter(|c| c.kind() != "argument_list")
+                        .filter(|c| !matches!(c.kind(), "argument_list" | "comment"))
                     {
-                        self.edge(n, "INHERITS", &identity, &compact(text(b, s)), json!({}));
+                        let base = b.child_by_field_name("type").unwrap_or(b);
+                        self.edge(
+                            n,
+                            "INHERITS",
+                            &identity,
+                            text(base, s),
+                            json!({
+                                "base_key":crate::parser::syntax::type_key(base,s,true),
+                                "csharp_scopes":scopes(n,s),"source_offset":base.start_byte()
+                            }),
+                        );
                     }
                 }
                 "Class"
@@ -183,9 +210,7 @@ impl Input<'_> {
                         .any(|v| v.kind() == "modifier" && text(*v, s) == "static")
                 );
                 let name = named(n, "name", s).unwrap_or_default();
-                if decorators
-                    .iter()
-                    .any(|d| d == "Test" || d == "Fact" || d == "TestMethod")
+                if decorators.iter().any(|d| signatures::test_attribute(d))
                     || name.starts_with("Test")
                     || name.starts_with("test_")
                 {
@@ -236,8 +261,8 @@ impl Input<'_> {
         {
             self.fields.insert((class.into(), name), ty);
         }
-        for c in children(n) {
-            self.declarations(c, &nested);
+        for c in n.named_children(&mut n.walk()) {
+            self.declarations(c, nested.as_deref().unwrap_or(class));
         }
     }
 }

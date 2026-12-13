@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from canonical_parity import read_graph
 from differential import FILES as REEXPORT_FILES, git, new_repo
 from mcp_contract import WireClient
@@ -163,6 +165,7 @@ def main():
     ref = [sys.executable, "-B", "-m", "code_review_graph"]
     with tempfile.TemporaryDirectory(prefix="crg-update-") as n:
         p = Path(n).resolve()
+        source = proposal_reference(source, p, 1249)
         env = {
             k: v
             for k, v in os.environ.items()
@@ -179,7 +182,8 @@ def main():
             FASTMCP_LOG_LEVEL="ERROR",
         )
         refenv = dict(env, PYTHONPATH=str(source))
-        compare_reexport_updates(p, ref, refenv, binary, env)
+        callbacks = proposal_reference(source, p, 1238)
+        compare_reexport_updates(p, ref, dict(refenv, PYTHONPATH=str(callbacks)), binary, env)
         root = p / "repo"
         base = repo_pair(root, refenv, ref)
         git(root, "switch", "-qc", "feature")

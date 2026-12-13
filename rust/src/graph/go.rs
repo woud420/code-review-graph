@@ -1,3 +1,5 @@
+mod receivers;
+
 use super::{Module, Target};
 use crate::model::{Call, go::Package};
 use anyhow::Result;
@@ -17,6 +19,7 @@ pub(super) struct Bindings<'a> {
     file: &'a str,
     module: &'a Module,
     targets: HashMap<&'a str, Option<&'a str>>,
+    receivers: &'a receivers::Receivers<'a>,
 }
 
 impl Bindings<'_> {
@@ -25,8 +28,13 @@ impl Bindings<'_> {
         let name = &call.callee;
         if name.contains('.') {
             let selector = go.selector(&call.caller, name, call.line)?;
-            return (selector.own && self.module.symbol_counts.get(name) == Some(&1))
-                .then(|| (self.file.into(), name.clone()));
+            if selector.own {
+                return (self.module.symbol_counts.get(name) == Some(&1))
+                    .then(|| (self.file.into(), name.clone()));
+            }
+            return self
+                .receivers
+                .resolve(self.file, go.package.as_ref()?, selector);
         }
         if go.shadowed.contains_key(&index) {
             return None;
@@ -38,12 +46,16 @@ impl Bindings<'_> {
 
 #[derive(Default)]
 pub(super) struct Packages<'a> {
+    receivers: receivers::Receivers<'a>,
     names: HashMap<(&'a Path, &'a str, &'a str), Vec<Declaration<'a>>>,
 }
 
 impl<'a> Packages<'a> {
-    pub(super) fn collect(modules: &'a BTreeMap<String, Module>) -> Self {
-        let mut index = Self::default();
+    pub(super) fn collect(root: &Path, modules: &'a BTreeMap<String, Module>) -> Self {
+        let mut index = Self {
+            receivers: receivers::Receivers::collect(root, modules),
+            ..Default::default()
+        };
         for (file, module) in modules {
             let Some(package) = &module.facts.go.package else {
                 continue;
@@ -103,7 +115,7 @@ impl<'a> Packages<'a> {
     }
 
     pub(super) fn bindings(
-        &self,
+        &'a self,
         tx: &Transaction<'_>,
         file: &'a str,
         module: &'a Module,
@@ -113,6 +125,7 @@ impl<'a> Packages<'a> {
             file,
             module,
             targets: HashMap::new(),
+            receivers: &self.receivers,
         };
         let Some(package) = &facts.go.package else {
             return Ok(bindings);

@@ -70,7 +70,7 @@ def compare_build(servers, full):
     fields = ("files_parsed" if full else "files_updated", "total_nodes", "total_edges", "python_resolution")
     expected = [reports[0][k] for k in fields]
     assert [reports[1][k] for k in fields] == expected, reports
-    assert expected[:3] == ([102, 3061, 30821] if full else [67, 2452, 26159]), expected
+    assert expected[:3] == ([102, 3061, 30851] if full else [67, 2452, 26183]), expected
     assert expected[3]["imports_updated"] == (688 if full else 501), expected
     if not full:
         assert reports[0]["changed_files"] == reports[1]["changed_files"] == [GRAPH]
@@ -98,7 +98,7 @@ def compare_review(servers, repo, commands, databases):
         assert len(set(c["impacted_files"])) == len(c["impacted_files"]) == 25
         assert set(c["impacted_files"]) <= all_impacted
         graph = c["graph"]
-        for key, total in (("changed_nodes", 197), ("impacted_nodes", 450), ("edges", 2881)):
+        for key, total in (("changed_nodes", 197), ("impacted_nodes", 442), ("edges", 2857)):
             assert (len(graph[key]), graph[f"{key}_total"]) == (100, total), (key, graph[f"{key}_total"])
 
     rankings = [ranked_sites(repo, db) for db in databases]
@@ -113,7 +113,7 @@ def compare_review(servers, repo, commands, databases):
         data = json.loads(status["stdout"])
         datetime.fromisoformat(data.pop("last_updated"))
         statuses.append(data)
-    assert statuses[0] == statuses[1] and statuses[0]["edges"] == 30464, statuses
+    assert statuses[0] == statuses[1] and statuses[0]["edges"] == 30494, statuses
     minimal = [request(s, "detect_changes_tool", base="HEAD~1", detail_level="minimal") for s in servers]
     for result in minimal:
         graph = result["_graph"]
@@ -126,7 +126,7 @@ def compare_review(servers, repo, commands, databases):
     assert expected["truncated"] and "2 of 65 flow(s) shown" in expected["summary"]
     for key in ("affected_flows", "affected_flows_total", "summary", "truncated", "context_savings"):
         assert expected[key] == actual[key], (key, expected[key], actual[key])
-    print("Stored 30,464 edges; default context showed 100/197 changed nodes, 100/450 impacted nodes, 100/2,881 edges.")
+    print("Stored 30,494 edges; default context showed 100/197 changed nodes, 100/442 impacted nodes, 100/2,857 edges.")
 
 
 def compare(base, upstream, binary):
@@ -137,7 +137,8 @@ def compare(base, upstream, binary):
     environment.update(PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0", NO_COLOR="1")
     commands, servers, databases = [], [], []
     try:
-        for side, command in (("python", [sys.executable, "-P", "-m", "code_review_graph"]), ("native", [str(binary)])):
+        oracle = Path(__file__).with_name("python_callback_reference.py")
+        for side, command in (("python", [sys.executable, "-P", str(oracle)]), ("native", [str(binary)])):
             data = base / side / "data"
             env = dict(environment, CRG_HOME=str(base / side / "home"), CRG_DATA_DIR=str(data))
             if side == "python":

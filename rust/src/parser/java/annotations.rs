@@ -78,14 +78,22 @@ impl Input<'_> {
                 types = children(list);
             }
             for t in types {
+                if matches!(t.kind(), "line_comment" | "block_comment") {
+                    continue;
+                }
                 let base = text(t, s);
-                self.edge(
-                    "INHERITS",
-                    class,
-                    base,
-                    n,
-                    json!({"java_type":self.type_identity(base,true)}),
-                );
+                let declaration = crate::parser::syntax::type_key(t, s, false);
+                let mut metadata = json!({
+                    "java_type":self.type_identity(base,true),
+                    "base_key":self.type_identity(&declaration, false)
+                });
+                if self.imports.contains_key("*")
+                    && !declaration.contains('.')
+                    && !self.imports.contains_key(&declaration)
+                {
+                    metadata["wildcard_base"] = declaration.into();
+                }
+                self.edge("INHERITS", class, base, n, metadata);
             }
         }
         if let Some(body) = child(n, "class_body") {

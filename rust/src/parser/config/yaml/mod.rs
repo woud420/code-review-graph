@@ -90,6 +90,7 @@ pub(in crate::parser) fn model_paths(input: &str) -> Vec<String> {
 
 mod ansible;
 mod generic;
+mod helm;
 pub(crate) mod spring;
 
 use crate::model::{
@@ -168,6 +169,23 @@ impl Collector<'_> {
 }
 
 pub(in crate::parser) fn parse(path: &Path, text: &str) -> ParsedFile {
+    if text.len() > 1024 * 1024 && !path.extension().is_some_and(|e| e == "properties") {
+        return ParsedFile::default();
+    }
+    let mut file = parse_document(path, text);
+    // Raw Go actions can prevent an otherwise valid template from parsing as YAML.
+    if path.extension().is_some_and(|e| e == "yaml" || e == "yml")
+        && let Some(line) = helm::values_line(path, text)
+    {
+        if file.yaml.language.is_empty() {
+            file.yaml.language = "yaml".into();
+        }
+        file.yaml.file["helm_values_line"] = json!(line);
+    }
+    file
+}
+
+fn parse_document(path: &Path, text: &str) -> ParsedFile {
     let mut out = Collector {
         text,
         file: ParsedFile::default(),
@@ -175,9 +193,6 @@ pub(in crate::parser) fn parse(path: &Path, text: &str) -> ParsedFile {
     };
     if path.extension().is_some_and(|e| e == "properties") {
         spring::properties(path, &mut out);
-        return out.file;
-    }
-    if text.len() > 1024 * 1024 {
         return out.file;
     }
     if generic::locale(path) {

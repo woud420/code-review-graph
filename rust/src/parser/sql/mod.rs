@@ -6,6 +6,7 @@ use tree_sitter::{Node, Parser};
 
 pub(crate) mod dbt;
 mod oracle;
+mod postgres;
 
 macro_rules! pattern {
     ($pattern:expr) => {{
@@ -200,7 +201,7 @@ pub fn parse(path: &Path, src: &str, membership: Option<bool>) -> Result<ParsedF
     out.ddl(tree.root_node());
     let clean = oracle::clean_if_oracle(path, src);
     let text = clean.as_deref().unwrap_or(src);
-    oracle::routines(&mut out, text, clean.is_some());
+    oracle::routines(&mut out, text, clean.is_some(), tree.root_node());
     out.tables(text);
     Ok(out.file)
 }

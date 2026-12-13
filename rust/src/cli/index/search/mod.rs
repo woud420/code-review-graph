@@ -1,14 +1,17 @@
 use super::store;
 use anyhow::{Result, ensure};
 use regex::Regex;
-use rusqlite::{Connection, params, params_from_iter, types::Value as Sql};
+use rusqlite::{Connection, params_from_iter, types::Value as Sql};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::LazyLock;
 
+mod full_text;
 mod snippets;
+
+pub(in crate::cli) use full_text::fts;
 
 #[derive(Deserialize)]
 #[serde(default)]
@@ -40,7 +43,6 @@ impl Default for Options {
     }
 }
 
-static PHRASE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""([^"]*)""#).unwrap());
 static IDENTIFIERS: LazyLock<Vec<Regex>> = LazyLock::new(|| {
     [
         r"\b[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\b",
@@ -81,104 +83,7 @@ fn words(text: &str) -> HashSet<String> {
     words
 }
 
-fn expressions(query: &str) -> Vec<String> {
-    let mut terms = Vec::new();
-    let mut loose = Vec::new();
-    let mut cursor = 0;
-    for matched in PHRASE.captures_iter(query) {
-        let whole = matched.get(0).unwrap();
-        loose.extend(query[cursor..whole.start()].split_whitespace());
-        terms.push((true, matched.get(1).unwrap().as_str()));
-        cursor = whole.end();
-    }
-    loose.extend(query[cursor..].split_whitespace());
-    terms.extend(loose.into_iter().map(|term| (false, term)));
-    let mut seen = HashSet::new();
-    terms.retain(|(_, term)| {
-        term.chars().any(|c| c.is_ascii_alphanumeric()) && seen.insert(term.to_lowercase())
-    });
-    if terms.len() > 12 {
-        let mut indices = (0..terms.len()).collect::<Vec<_>>();
-        indices.sort_by_key(|&i| {
-            (
-                !terms[i].0,
-                if terms[i].0 {
-                    0
-                } else {
-                    usize::MAX - terms[i].1.chars().count()
-                },
-                i,
-            )
-        });
-        indices.truncate(12);
-        indices.sort_unstable();
-        terms = indices.into_iter().map(|i| terms[i]).collect();
-    }
-    let tokens = terms
-        .iter()
-        .map(|(phrase, text)| {
-            let prefix = !phrase && text.chars().filter(|c| c.is_alphanumeric()).count() >= 3;
-            format!(
-                "\"{}\"{}",
-                text.replace('"', "\"\""),
-                if prefix { "*" } else { "" }
-            )
-        })
-        .collect::<Vec<_>>();
-    match tokens.len() {
-        0 => vec![],
-        1 => tokens,
-        _ if terms.iter().any(|t| t.0) => vec![tokens.join(" AND ")],
-        _ => vec![tokens.join(" AND "), tokens.join(" OR ")],
-    }
-}
-
 type Ranked = Vec<(i64, f64)>;
-
-pub(in crate::cli) fn fts(
-    conn: &Connection,
-    query: &str,
-    kind: Option<&str>,
-    limit: i64,
-    skip_json: bool,
-) -> Result<Ranked> {
-    let mut columns = conn.prepare("PRAGMA table_info(nodes_fts)")?;
-    let weights = columns
-        .query_map([], |r| r.get::<_, String>(1))?
-        .collect::<rusqlite::Result<Vec<_>>>()?
-        .iter()
-        .map(|col| match col.as_str() {
-            "name" => "10.0",
-            "qualified_name" => "6.0",
-            "signature" => "2.0",
-            "docstring" => "1.5",
-            "name_tokens" => "4.0",
-            _ => "1.0",
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    if weights.is_empty() {
-        return Ok(vec![]);
-    }
-    let sql = format!(
-        "SELECT nodes_fts.rowid, -bm25(nodes_fts, {weights}) AS score
-        FROM nodes_fts CROSS JOIN nodes n ON n.id=nodes_fts.rowid
-        WHERE nodes_fts MATCH ?1 AND ((?2 IS NULL AND n.kind!='Output') OR n.kind=?2)
-        AND (NOT ?3 OR n.language IS NOT 'json') ORDER BY score DESC LIMIT ?4"
-    );
-    let mut stmt = conn.prepare(&sql)?;
-    for expr in expressions(query) {
-        let rows = stmt
-            .query_map(params![expr, kind, skip_json, limit], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        if !Vec::is_empty(&rows) {
-            return Ok(rows);
-        }
-    }
-    Ok(vec![])
-}
 
 fn keyword(conn: &Connection, query: &str, kind: Option<&str>, limit: i64) -> Result<Ranked> {
     let lower = query.to_lowercase();
@@ -352,7 +257,8 @@ impl<'a> Boost<'a> {
             score *= 0.25;
         }
         if !self.test_intent
-            && (is_test
+            && (kind == "Test"
+                || is_test
                 || test_file(
                     root,
                     Path::new(node["file_path"].as_str().unwrap_or_default()),
@@ -386,26 +292,7 @@ pub(in crate::cli) fn ranked_with_ids(
     let fetch = window.saturating_mul(3);
     let kind = options.kind.as_deref().filter(|s| !s.is_empty());
     let boost = Boost::new(query, kind);
-    let mut hits = fts(conn, query, kind, fetch, false)?;
-    if !boost.json_intent && hits.len() == fetch as usize {
-        let mut json_test = conn.prepare("SELECT language IS 'json' FROM nodes WHERE id=?")?;
-        let mut has_json = false;
-        for (id, _) in &hits {
-            if json_test.query_row([id], |r| r.get::<_, bool>(0))? {
-                has_json = true;
-                break;
-            }
-        }
-        if has_json {
-            let ids: HashSet<_> = hits.iter().map(|(id, _)| *id).collect();
-            hits.extend(
-                fts(conn, query, kind, fetch, true)?
-                    .into_iter()
-                    .filter(|(id, _)| !ids.contains(id)),
-            );
-            hits.sort_by(|a, b| b.1.total_cmp(&a.1));
-        }
-    }
+    let mut hits = full_text::candidates(conn, query, kind, fetch, Some(&boost))?;
     let vectors = code_review_graph_rs::canonical::embeddings::rank(
         conn,
         query,

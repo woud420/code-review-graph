@@ -195,13 +195,7 @@ impl Input<'_> {
                         })
                         .map(|d| d.name.clone());
                     let identity = qualified(parent.as_deref().unwrap_or(""), name);
-                    let bases = children(n)
-                        .into_iter()
-                        .filter(|c| c.kind() == "base_class_clause")
-                        .flat_map(children)
-                        .filter(|c| !matches!(c.kind(), "access_specifier" | "comment"))
-                        .map(|c| text(c, s).to_owned())
-                        .collect();
+                    scope = qualified(&scope, name);
                     let saved = self.add(
                         n,
                         "Class",
@@ -210,11 +204,24 @@ impl Input<'_> {
                             name: name.into(),
                             parent: parent.clone(),
                             container: if self.cpp { None } else { class.clone() },
-                            bases,
+                            type_path: self.cpp.then(|| scope.clone()),
                             ..Default::default()
                         },
                     );
-                    scope = qualified(&scope, name);
+                    for base in children(n)
+                        .into_iter()
+                        .filter(|c| c.kind() == "base_class_clause")
+                        .flat_map(children)
+                        .filter(|c| !matches!(c.kind(), "access_specifier" | "comment"))
+                    {
+                        self.file.syntax.edges.push(crate::model::syntax::Edge {
+                            owner: saved.clone(),
+                            kind: "INHERITS".into(),
+                            target: text(base, s).into(),
+                            line: n.start_position().row + 1,
+                            extra: serde_json::json!({"base_key":crate::parser::syntax::type_key(base, s, false), "scope":scope}),
+                        });
+                    }
                     class = Some(saved);
                 }
             }

@@ -1,5 +1,27 @@
 # Changelog
 
+## [Native 2.4.0.3] - 2026-12-13
+
+### Added
+
+- Native C# test markers, constructor calls, local type inference and signature
+  references. Helm templates link to their chart's defaults. PostgreSQL
+  procedures include the complete dollar-quoted body.
+- Go resolves imported receiver types and constructor returns. Python follows
+  annotated returns and uses C3 for known class hierarchies. Java, C++ and C#
+  resolve inheritance against qualified declarations.
+
+### Fixed
+
+- Rename now stages the whole write set and attempts rollback after a late
+  failure. It retains the preview for retry and reports any paths it could
+  not restore without overwriting a concurrent edit.
+- Review risk and flow scores ignore the checkout's parent directories.
+  Context reports preserve negative savings when a response costs more.
+- Search refills crowded results with production matches. Tests no longer
+  hide frontend entry points. JSX and Python callbacks count as references,
+  and calls inside inline arrows belong to the enclosing function.
+
 ## [Unreleased]
 
 ### Added

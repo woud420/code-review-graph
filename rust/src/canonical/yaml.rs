@@ -1,7 +1,9 @@
-use super::{NodeRow, qualified, write_node};
+use super::{NodeRow, import_edge, qualified, write_node};
 use crate::model::ParsedFile;
 use anyhow::Result;
 use rusqlite::{Transaction, params};
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
 
 pub(super) fn materialize(
     tx: &Transaction<'_>,
@@ -76,6 +78,73 @@ pub(super) fn materialize(
             resolution,
             e.extra.to_string()
         ])?;
+    }
+    Ok(())
+}
+
+fn defaults(template: &Path, files: &HashSet<PathBuf>) -> Option<PathBuf> {
+    let owner = template
+        .ancestors()
+        .filter(|dir| dir.ends_with("templates"))
+        .filter_map(Path::parent)
+        .find(|dir| files.contains(&dir.join("Chart.yaml")))?;
+    let values = owner.join("values.yaml");
+    files.contains(&values).then_some(values)
+}
+
+pub(super) fn refresh_helm(tx: &Transaction<'_>) -> Result<()> {
+    if !tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM affected
+        WHERE file GLOB '*/Chart.yaml' OR file GLOB '*/values.yaml'
+           OR file GLOB '*/templates/*.y*ml')",
+        [],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(());
+    }
+    let files = tx
+        .prepare(
+            "SELECT file_path FROM nodes WHERE kind='File' AND
+        (file_path GLOB '*/Chart.yaml' OR file_path GLOB '*/values.yaml')",
+        )?
+        .query_map([], |r| Ok(PathBuf::from(r.get::<_, String>(0)?)))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    // Metadata can change ownership without changing any template bytes.
+    let mut query = tx.prepare(
+        "SELECT n.file_path, json_extract(n.extra, '$.helm_values_line'), e.id, e.target_qualified
+         FROM nodes n LEFT JOIN edges e ON e.source_qualified=n.qualified_name
+          AND e.kind='IMPORTS_FROM' AND json_extract(e.extra, '$.helm_values')=1
+         WHERE n.kind='File' AND n.file_path GLOB '*/templates/*.y*ml'
+           AND (n.file_path IN affected OR EXISTS (
+              SELECT 1 FROM affected WHERE file GLOB '*/Chart.yaml' OR file GLOB '*/values.yaml'))
+           AND json_type(n.extra, '$.helm_values_line')='integer' ORDER BY n.file_path",
+    )?;
+    let mut rows = query.query([])?;
+    let mut stale = Vec::new();
+    while let Some(row) = rows.next()? {
+        let template: String = row.get(0)?;
+        let target = defaults(Path::new(&template), &files);
+        if let Some(id) = row.get::<_, Option<i64>>(2)? {
+            let old: String = row.get(3)?;
+            if target.as_deref() == Some(Path::new(&old)) {
+                continue;
+            }
+            stale.push(id);
+        }
+        if let Some(path) = target {
+            import_edge(
+                tx,
+                &template,
+                &path.to_string_lossy(),
+                row.get::<_, u32>(1)? as usize,
+                &serde_json::json!({"helm_values":true}),
+                1,
+            )?;
+        }
+    }
+    for id in stale {
+        tx.prepare_cached("DELETE FROM edges WHERE id=?")?
+            .execute([id])?;
     }
     Ok(())
 }

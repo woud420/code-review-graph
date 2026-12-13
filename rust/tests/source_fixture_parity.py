@@ -9,6 +9,7 @@ import tempfile
 
 from canonical_parity import read_graph
 from differential import new_repo, verify_source
+from language_reference import language_reference
 from proposal_reference import proposal_reference
 
 
@@ -37,7 +38,7 @@ def compare(directory, upstream, binary):
         data = directory / label
         options = dict(env, CRG_DATA_DIR=str(data))
         if label == "python":
-            options["PYTHONPATH"] = str(proposal_reference(upstream, directory, 1256))
+            options["PYTHONPATH"] = str(language_reference(proposal_reference(upstream, directory, 1256), directory))
         subprocess.run([*command, "build", "--quiet", "--repo", str(root)], cwd=root, env=options, check=True)
         results.append(read_graph(data / "graph.db", root))
     return results

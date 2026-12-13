@@ -61,7 +61,7 @@ pub(super) static ENTRY: LazyLock<RegexSet> = LazyLock::new(|| {
 pub(super) static PHP_ENTRY: LazyLock<RegexSet> = LazyLock::new(|| {
     RegexSet::new([r#"^(boot|register)$"#, r#"^__invoke$"#]).expect("valid built-in patterns")
 });
-pub(super) const SECURITY: &[&str] = &[
+const SECURITY: &[&str] = &[
     "admin",
     "auth",
     "connect",
@@ -88,6 +88,30 @@ pub(super) const SECURITY: &[&str] = &[
     "validate",
     "verify",
 ];
+static KEYWORDS: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::RegexBuilder::new(&SECURITY.join("|"))
+        .case_insensitive(true)
+        .unicode(false)
+        .build()
+        .expect("fixed security terms")
+});
+
+pub(super) fn sensitive_file(repo: Option<&std::path::Path>, file: &str) -> bool {
+    // A checkout under e.g. "design-system" must not match "sign" for every node.
+    repo.and_then(|root| std::path::Path::new(file).strip_prefix(root).ok())
+        .and_then(|path| path.to_str())
+        .is_some_and(|path| KEYWORDS.is_match(path))
+}
+
+pub(super) fn sensitive_symbol(file: &str, qualified: &str, name: &str) -> bool {
+    let symbol = qualified.strip_prefix(file).unwrap_or(name);
+    KEYWORDS.is_match(symbol) || (!symbol.ends_with(name) && KEYWORDS.is_match(name))
+}
+
+pub fn security_sensitive(repo: &std::path::Path, file: &str, qualified: &str, name: &str) -> bool {
+    sensitive_symbol(file, qualified, name) || sensitive_file(Some(repo), file)
+}
+
 pub(super) const COMMON_WORDS: &[&str] = &[
     "add", "all", "and", "assert", "at", "be", "build", "by", "create", "delete", "do", "expect",
     "expected", "for", "from", "get", "given", "has", "if", "in", "init", "is", "it", "main",

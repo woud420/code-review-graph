@@ -162,8 +162,15 @@ impl<'a> CallEvidence<'a> {
                 json!({"receiver_binding":"builtin"})
             }
             Some(PythonType::Returned { callee, element }) => {
+                let owner = || {
+                    let (_, symbol) = bound?;
+                    let (owner, _) = symbol.rsplit_once('.')?;
+                    Some(class(owner))
+                };
                 if site.name.is_none() {
-                    self.constructor(callee).unwrap_or(Value::Null)
+                    self.constructor(callee)
+                        .or_else(owner)
+                        .unwrap_or(Value::Null)
                 } else if let Some(ret) = self.return_type(callee) {
                     crate::graph::annotation_name(ret, *element)
                         .map(|ty| annotation(ty, false))
@@ -173,11 +180,7 @@ impl<'a> CallEvidence<'a> {
                         .is_none()
                         .then(|| self.constructor(callee))
                         .flatten()
-                        .or_else(|| {
-                            bound.and_then(|(_, sym)| {
-                                sym.rsplit_once('.').map(|(name, _)| class(name))
-                            })
-                        })
+                        .or_else(owner)
                         .unwrap_or(Value::Null)
                 }
             }
@@ -330,6 +333,21 @@ impl<'a> CallEvidence<'a> {
             return meta;
         }
         if matches!(self.source.language, "bash" | "go") {
+            if self.source.language == "go"
+                && let Some(site) = self.facts.go.selector(caller, raw, line)
+                && let Some(origin) = &site.origin
+            {
+                if bound.is_some() {
+                    return json!({"receiver":site.receiver,"bare_call_target":method});
+                }
+                // An interface can have any number of implementers. A concrete
+                // receiver must never fall back to an unrelated method by name.
+                let interface = matches!(origin, crate::model::go::Origin::Typed(ty)
+                    if self.facts.go.package.as_ref().is_some_and(|p| p.interfaces.contains(ty)));
+                if !interface {
+                    return json!({"receiver":site.receiver,"receiver_binding":"unknown"});
+                }
+            }
             if bound.is_some_and(|(file, _)| file != self.file) {
                 return json!({"bare_call_target":raw});
             }
@@ -452,8 +470,19 @@ impl<'a> CallEvidence<'a> {
         } else {
             extra["receiver_form"] = json!("expression");
         }
-        if bound.is_some() {
-            extra["bare_call_target"] = json!(method);
+        if let Some((_, symbol)) = bound {
+            // Rebasing an inherited call on the bare method would discard the
+            // resolved parent, since bare matching requires the exact receiver.
+            if let Some(class) = extra["receiver_class"].as_str()
+                && symbol
+                    .rsplit_once('.')
+                    .is_some_and(|(owner, _)| owner != class)
+                && let Some(origin) = self.origin(class)
+            {
+                extra["inherited_endpoint"] = json!(format!("{origin}::{class}.{method}"));
+            } else {
+                extra["bare_call_target"] = json!(method);
+            }
         }
         extra
     }

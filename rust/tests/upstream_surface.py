@@ -10,6 +10,8 @@ import sqlite3
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from differential import git
 from public_parity import pinned_reference, run
 import installer_preview
@@ -57,6 +59,7 @@ def main():
     observations = {}
     with tempfile.TemporaryDirectory(prefix="crg-upstream-suite-") as name:
         temp = Path(name).resolve()
+        source = proposal_reference(source, temp, 1249)
         repo, home = temp / "repo", temp / "home"
         home.mkdir()
         upstream.init_repo(repo)

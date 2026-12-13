@@ -18,6 +18,8 @@ import tempfile
 from contextlib import closing
 from pathlib import Path
 
+from proposal_reference import proposal_reference
+
 UPSTREAM_REV = "7ba9d17ab6fd281026b914d8da4c0dc98d013474"
 PYTHON_SOURCE_DIGEST = "db0b09474e3517e50d097a7d7a775348a1e7f2a1f7e517348302cc0931852f81"
 SAMPLE_FILES = ["tests/fixtures/sample_python.py", "tests/fixtures/sample_rust.rs"]
@@ -31,7 +33,7 @@ FILES = {
     "unrelated.ts": "export function unrelated() { return 42; }\n"
                     "export function observe() { return unrelated(); }\n",
 }
-EXPECTED_CALLERS = ["client.ts", "use.ts::invoice", "use.ts::x"]
+EXPECTED_CALLERS = ["client.ts", "use.ts::invoice", "use.ts::nested"]
 
 
 def equal(label, actual, expected):
@@ -50,8 +52,10 @@ def verify_source(source):
     equal(f"Python source fingerprint at {UPSTREAM_REV}", digest.hexdigest(), PYTHON_SOURCE_DIGEST)
 
 
-def load_reference(source):
+def load_reference(source, callback_fixture=None):
     verify_source(source)
+    if callback_fixture is not None:
+        source = proposal_reference(source, callback_fixture, 1238)
     package = source / "code_review_graph"
     sys.path.insert(0, str(source))
     from code_review_graph.tools.build import build_or_update_graph
@@ -223,6 +227,9 @@ def report_package_overlap(repo):
 def check_upstream_examples(binary, source, tmp, build, query, whole_package):
     paths = [source / path for path in SAMPLE_FILES]
     if whole_package:
+        from python_callback_reference import install
+
+        install()
         paths.extend(sorted((source / "code_review_graph").rglob("*.py")))
     else:
         paths.append(source / "code_review_graph/context_savings.py")
@@ -248,7 +255,7 @@ def check_upstream_examples(binary, source, tmp, build, query, whole_package):
 
 
 def run(binary, upstream, temp, whole_package):
-    build, query = load_reference(upstream)
+    build, query = load_reference(upstream, temp)
     files = dict(FILES)
     repo = temp / "incremental"
     new_repo(repo, files)

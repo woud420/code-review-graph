@@ -1,6 +1,9 @@
+mod order;
+
 use super::python_imports::{python_base, python_file};
 use super::{Module, Resolver, Target};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 // Local lookup takes the first declaration. Imported names must be unique.
 struct Leaf {
@@ -10,6 +13,7 @@ struct Leaf {
 
 pub(super) struct Scope {
     leaves: HashMap<String, Leaf>,
+    orders: HashMap<String, OnceCell<Option<Vec<Target>>>>,
     imported_files: BTreeSet<String>,
 }
 
@@ -21,8 +25,12 @@ pub(super) fn scopes(modules: &BTreeMap<String, Module>) -> HashMap<String, Scop
             continue;
         }
         let facts = &module.facts;
+        let mut orders = HashMap::new();
         let mut leaves = HashMap::with_capacity(facts.symbols.len());
         for (first, symbol) in facts.symbols.iter().enumerate() {
+            if symbol.kind == "Class" && !facts.python.ambiguities.contains(&symbol.name) {
+                orders.insert(symbol.name.clone(), OnceCell::new());
+            }
             let leaf = symbol.name.rsplit('.').next().unwrap();
             leaves
                 .entry(leaf.to_owned())
@@ -47,6 +55,7 @@ pub(super) fn scopes(modules: &BTreeMap<String, Module>) -> HashMap<String, Scop
             file.clone(),
             Scope {
                 leaves,
+                orders,
                 imported_files,
             },
         );
@@ -126,9 +135,6 @@ impl Resolver {
                 } else {
                     let definition = module.facts.python.definitions.get(&callee.1)?;
                     let annotation = annotation_name(definition.returns.as_deref()?, *element)?;
-                    if definition.parent.is_some() {
-                        return None;
-                    }
                     let result = self.resolve_binding(&callee.0, annotation, 0)?;
                     if result.0 != file
                         && !self.python.get(file)?.imported_files.contains(&result.0)
@@ -139,40 +145,27 @@ impl Resolver {
                 }
             }
         };
-        let mut pending = vec![class];
-        let mut seen = HashSet::new();
-        while let Some((path, class)) = pending.pop() {
-            if !seen.insert((path.clone(), class.clone())) {
-                continue;
-            }
-            let module = &self.modules[&path];
-            let method = format!("{class}.{}", member.attr);
-            if let Some(def) = module.facts.python.definitions.get(&method) {
-                let property = !member.class_receiver
-                    && def
-                        .modifiers
-                        .as_deref()
-                        .is_some_and(|m| m.split(',').any(|v| v == "property"));
-                if !member.property || property {
-                    return Some(((path, method), property));
-                }
-                return None;
-            }
-            for base in module
-                .facts
-                .python
-                .definitions
-                .get(&class)?
-                .bases
+        let (path, owner) = &class;
+        let direct = format!("{owner}.{}", member.attr);
+        let definitions = &self.modules[path].facts.python.definitions;
+        let (path, method, def) = if let Some(def) = definitions.get(&direct) {
+            (path, direct, def)
+        } else {
+            self.python_order(&class)?
                 .iter()
-                .rev()
-            {
-                if let Some(parent) = self.resolve_binding(&path, base, 0) {
-                    pending.push(parent);
-                }
-            }
-        }
-        None
+                .skip(1)
+                .find_map(|(path, owner)| {
+                    let name = format!("{owner}.{}", member.attr);
+                    let def = self.modules[path].facts.python.definitions.get(&name)?;
+                    Some((path, name, def))
+                })?
+        };
+        let property = !member.class_receiver
+            && def
+                .modifiers
+                .as_deref()
+                .is_some_and(|m| m.split(',').any(|v| v == "property"));
+        (!member.property || property).then(|| ((path.clone(), method), property))
     }
 }
 

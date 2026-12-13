@@ -152,13 +152,17 @@ impl Reader<'_> {
                 ordinal += 1;
             }
         }
-        let bases = node
-            .child_by_field_name("superclasses")
-            .into_iter()
-            .flat_map(children)
-            .filter(|n| matches!(n.kind(), "attribute" | "identifier"))
-            .map(|n| text(n, self.source).to_owned())
-            .collect();
+        let mut bases = Vec::new();
+        let mut dynamic_base = false;
+        if let Some(parents) = node.child_by_field_name("superclasses") {
+            for base in children(parents) {
+                match base.kind() {
+                    "attribute" | "identifier" => bases.push(text(base, self.source).to_owned()),
+                    "keyword_argument" | "comment" => {}
+                    _ => dynamic_base = true,
+                }
+            }
+        }
         self.facts.python.definitions.insert(
             qualified.clone(),
             PythonDefinition {
@@ -168,6 +172,7 @@ impl Reader<'_> {
                 returns,
                 modifiers,
                 bases,
+                dynamic_base,
                 decorators: decorators.into_iter().map(str::to_owned).collect(),
             },
         );
@@ -210,7 +215,9 @@ impl Reader<'_> {
 
     fn evidence(&self, node: Node<'_>, class: &str) -> Option<PythonType> {
         let expr = text(node, self.source).trim();
-        if let Some(name) = expr.strip_prefix("self.") {
+        if node.kind() == "attribute"
+            && let Some(name) = expr.strip_prefix("self.")
+        {
             if let Some(ty) = self.frames.last().and_then(|f| f.bindings.get(expr)) {
                 return ty.clone();
             }

@@ -12,21 +12,17 @@ pub(super) fn savings(
     tool: &str,
     detail: &str,
     depth: i64,
-) {
+) -> usize {
     let baseline = file_tokens(root, paths);
-    if baseline > 0 {
-        let returned = super::architecture::tokens(out);
-        super::super::history::record(
-            conn,
-            tool,
-            detail,
-            Some((paths.len(), depth)),
-            baseline,
-            returned,
-        );
-        let saved = baseline.saturating_sub(returned);
-        out["context_savings"] = json!({"estimated":true,"saved_tokens":saved,"saved_percent":(100.0*saved as f64/baseline as f64).round_ties_even() as usize});
-    }
+    usage::attach(
+        out,
+        conn,
+        tool,
+        detail,
+        Some((paths.len(), depth)),
+        baseline,
+    );
+    baseline
 }
 
 fn compact(paths: &[String], r: &Radius, root: &Path, cap: usize, resolution: &str) -> Value {

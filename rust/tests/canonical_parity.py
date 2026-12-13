@@ -18,6 +18,7 @@ import tempfile
 
 from differential import new_repo, verify_source
 from build_counts import compare_member_occurrences, fixture_build_counts
+from language_reference import language_reference
 from proposal_reference import proposal_reference
 
 
@@ -78,6 +79,38 @@ def check_rust_delta(root, merged, lexical):
     # Offsets split identical calls that the release coalesces on one source line.
     assert before.keys() == after.keys() and before <= after, (before - after, after - before)
     print(f"Rust lexical reference corrected {before.total()} edges and retained {after.total()-before.total()} repeated sites")
+
+
+def check_python_delta(merged, adjusted, counts, adjusted_counts):
+    for group in ("files", "symbols", "declarations", "node_attributes"):
+        assert merged[group] == adjusted[group], group
+    before, after = merged["edge_attributes"], adjusted["edge_attributes"]
+    additions, removals = after - before, before - after
+    previous, resolved, pairs = Counter(), Counter(), Counter()
+    for kind, caller, target, path, line, score, tier, resolution, extra in map(json.loads, additions.elements()):
+        if kind == "CALLS":
+            assert (score, tier, resolution) == (0.8, "INFERRED", "direct")
+            method = extra["bare_call_target"]
+            assert extra["receiver_binding"] == "class" and extra["receiver_form"] == "expression"
+            assert target.endswith(f"::{extra['receiver_class']}.{method}")
+            resolved[caller, method, path, line] += 1
+            pairs[json.dumps([caller, target])] += 1
+        else:
+            assert kind == "REFERENCES" and caller.startswith(path + "::") and target.startswith(path + "::")
+            assert (score, tier, resolution, extra) == (1.0, "EXTRACTED", "direct", {})
+    for kind, caller, target, path, line, _, tier, _, extra in map(json.loads, removals.elements()):
+        assert tier == "UNRESOLVED" and "::" not in target
+        if kind == "CALLS":
+            assert extra == {"receiver_binding": "unknown", "receiver_form": "expression"}
+            previous[caller, target, path, line] += 1
+        else:
+            assert kind == "REFERENCES"
+    assert resolved == previous
+    assert merged["resolved_calls"] | pairs == adjusted["resolved_calls"]
+    delta = additions.total() - removals.total()
+    assert tuple(n + delta for n in counts["full"]) == adjusted_counts["full"], (counts, adjusted_counts)
+    print(f"Python AST resolved {resolved.total()} chains, added {additions.total()-resolved.total()} "
+          f"references and removed {removals.total()-resolved.total()} shadows")
 
 
 def compare(reference, candidate, report_path):
@@ -142,18 +175,21 @@ def main():
             counts = fixture_build_counts(command, root, options, data / "graph.db", include_raw=args.fixtures)
             return counts, read_graph(data / "graph.db", root)
 
-        package = proposal_reference(source, directory, 1256) if args.fixtures else source
+        package = language_reference(proposal_reference(source, directory, 1256), directory) if args.fixtures else source
         counts, reference = build("python", [sys.executable, "-m", "code_review_graph"], package)
         actual_counts, candidate = build("rust", [str(args.binary.resolve())])
-        if args.rust_tree:
-            print("Merged Python vs native, including Rust callback corrections")
+        if not args.fixtures:
+            print("Merged Python vs native, including callback corrections")
             raw_report = args.report.with_stem(args.report.stem + "-merged") if args.report else None
             compare(reference, candidate, raw_report)
-            oracle = Path(__file__).with_name("rust_binding_reference.py")
+            oracle = Path(__file__).with_name("rust_binding_reference.py" if args.rust_tree else "python_callback_reference.py")
             adjusted_counts, adjusted = build("lexical", [sys.executable, str(oracle)], source)
-            assert counts["full"][0] == adjusted_counts["full"][0], (counts, adjusted_counts)
-            check_rust_delta(root, reference, adjusted)
-            print("Python with lexical Rust bindings vs native")
+            if args.rust_tree:
+                assert counts["full"][0] == adjusted_counts["full"][0], (counts, adjusted_counts)
+                check_rust_delta(root, reference, adjusted)
+            else:
+                check_python_delta(reference, adjusted, counts, adjusted_counts)
+            print("Python with lexical callback bindings vs native")
             counts, reference = adjusted_counts, adjusted
     matches = compare(reference, candidate, args.report)
     for phase in counts:

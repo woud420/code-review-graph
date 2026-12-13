@@ -103,6 +103,8 @@ impl Projects {
 pub(super) struct Bindings {
     pub projects: HashMap<String, PathBuf>,
     pub methods: HashMap<String, Vec<Target>>,
+    pub types: HashMap<String, Vec<Target>>,
+    pub imports: HashMap<String, Vec<Edge>>,
     pub global_imports: HashMap<PathBuf, Vec<Edge>>,
 }
 
@@ -113,7 +115,25 @@ impl Bindings {
             let project = projects.global_using_scope(Path::new(file));
             index.projects.insert(file.clone(), project.to_owned());
             for symbol in &module.facts.symbols {
-                if matches!(symbol.kind.as_str(), "Function" | "Test") {
+                if symbol.kind == "Class" {
+                    let mut key = symbol.name.clone();
+                    if let Some(arity) = module
+                        .facts
+                        .syntax
+                        .declarations
+                        .get(&key)
+                        .and_then(|d| d.extra["csharp_arity"].as_u64())
+                        && !module.facts.syntax.custom_names.contains_key(&key)
+                    {
+                        key.push('`');
+                        key.push_str(&arity.to_string());
+                    }
+                    index
+                        .types
+                        .entry(key)
+                        .or_default()
+                        .push((file.clone(), symbol.name.clone()));
+                } else if matches!(symbol.kind.as_str(), "Function" | "Test") {
                     index
                         .methods
                         .entry(symbol.name.clone())
@@ -122,7 +142,16 @@ impl Bindings {
                 }
             }
             for edge in &module.facts.syntax.edges {
-                if edge.kind == "IMPORTS_FROM" && edge.extra["csharp_global"] == true {
+                if edge.kind != "IMPORTS_FROM" {
+                    continue;
+                }
+                if edge.extra["csharp_global"] != true {
+                    index
+                        .imports
+                        .entry(file.clone())
+                        .or_default()
+                        .push(edge.clone());
+                } else {
                     index
                         .global_imports
                         .entry(project.to_owned())

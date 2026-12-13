@@ -80,6 +80,9 @@ pub(super) fn collect<'s>(
                             if let Some(path) = field(spec, "path", s) {
                                 let module = path.trim_matches(['"', '`']);
                                 package.constrained |= module == "C";
+                                if let Some(alias) = field(spec, "name", s) {
+                                    package.aliases.insert(module.into(), alias.into());
+                                }
                                 facts
                                     .imports
                                     .push((spec.start_position().row + 1, module.into()));
@@ -91,6 +94,12 @@ pub(super) fn collect<'s>(
                         }
                         "const_spec" | "type_alias" | "type_spec" | "var_spec" => {
                             for name in spec.children_by_field_name("name", &mut spec.walk()) {
+                                if spec
+                                    .child_by_field_name("type")
+                                    .is_some_and(|ty| ty.kind() == "interface_type")
+                                {
+                                    package.interfaces.push(text(name, s).into());
+                                }
                                 package.functions.insert(text(name, s).into(), false);
                             }
                         }

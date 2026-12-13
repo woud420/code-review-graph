@@ -8,6 +8,8 @@ import sqlite3
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from differential import git, new_repo
 from mcp_contract import WireClient
 from public_parity import pinned_reference, run
@@ -61,7 +63,7 @@ def compare_brief_sites(root, implementations):
     # Legacy native indexes ordered calls by caller and target instead of parse order.
     with sqlite3.connect(Path(env["CRG_DATA_DIR"]) / "graph.db") as db:
         version, = db.execute("SELECT value FROM metadata WHERE key='rust_index_version'").fetchone()
-        previous = {"21": "11", "22": "12"}[version]
+        previous = {"23": "11", "24": "12"}[version]
         db.execute("UPDATE metadata SET value=? WHERE key='rust_index_version'", (previous,))
         db.execute("UPDATE edges SET id=(SELECT max(id)+1 FROM edges) "
                    "WHERE kind='CALLS' AND source_qualified LIKE '%::zebra' AND target_qualified LIKE '%::dispatch'")
@@ -108,6 +110,7 @@ def compare_external_graph(repo, py, ref_env, rust, env):
 
 def compare(root, binary, source):
     pinned_reference(source)
+    source = proposal_reference(source, root, 1249)
     repo = root / "repo"
     repo.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "CRG_", "FASTMCP_"))}

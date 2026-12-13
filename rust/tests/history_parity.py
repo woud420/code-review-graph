@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 from differential import new_repo, verify_source
 
 
@@ -20,6 +22,7 @@ def main():
     verify_source(upstream)
     with tempfile.TemporaryDirectory(prefix="crg-history-") as temp:
         folder = Path(temp).resolve()
+        upstream = proposal_reference(upstream, folder, 1249)
         repo, data = folder / "project", folder / "data"
         new_repo(repo, {"main.py": "def hello():\n    return 'Hello!'\n"})
         options = {k: v for k, v in os.environ.items() if not k.startswith(("PYTHON", "CRG_"))}

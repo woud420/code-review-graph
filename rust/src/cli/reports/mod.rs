@@ -12,6 +12,7 @@ mod refactor;
 pub(super) use refactor::dead_code;
 mod review;
 mod traverse;
+mod usage;
 use super::query::{clean, node, subset, text};
 use anyhow::{Result, ensure};
 use rusqlite::{Connection, OptionalExtension, params};

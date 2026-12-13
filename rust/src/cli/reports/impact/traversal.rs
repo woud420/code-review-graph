@@ -192,7 +192,7 @@ fn expand(conn: &Connection, depth: usize, direct: bool) -> Result<()> {
         "INSERT INTO _impact_frontier_dirs VALUES(?1,?2)
          ON CONFLICT(dir) DO UPDATE SET score=max(score,excluded.score)",
     )?;
-    let mut step = conn.prepare(include_str!("../impact_step.sql"))?;
+    let mut step = conn.prepare(include_str!("step.sql"))?;
     for _ in 0..depth {
         conn.execute_batch("DELETE FROM _impact_next; DELETE FROM _impact_frontier_dirs;")?;
         let mut rows = frontier.query([])?;

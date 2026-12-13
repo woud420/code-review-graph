@@ -12,6 +12,7 @@ import tempfile
 from canonical_parity import read_graph
 from differential import new_repo, verify_source
 from proposal_reference import proposal_reference
+from language_reference import language_reference
 
 
 def compare(language_name, corpus, assertions, change, proof_checks, *, proposal=None):
@@ -33,6 +34,8 @@ def compare(language_name, corpus, assertions, change, proof_checks, *, proposal
         new_repo(root, files)
         if proposal is not None:
             source = proposal_reference(source, temp, proposal)
+        if language_name in ("csharp", "java"):
+            source = language_reference(source, temp)
         env = {
             k: v for k, v in os.environ.items() if not k.startswith(("CRG_", "FASTMCP_", "PYTHON"))
         }

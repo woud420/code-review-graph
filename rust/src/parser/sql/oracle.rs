@@ -133,14 +133,28 @@ impl<'a> Blocks<'a> {
     }
 }
 
-pub(super) fn routines(out: &mut Extractor<'_>, text: &str, oracle: bool) {
+pub(super) fn routines(
+    out: &mut Extractor<'_>,
+    text: &str,
+    oracle: bool,
+    root: tree_sitter::Node<'_>,
+) {
+    let spans = if oracle {
+        BTreeMap::new()
+    } else {
+        super::postgres::procedure_spans(root, text)
+    };
     let defs = pattern!(
         r"(?i)\bCREATE\s+(?:OR\s+REPLACE\s+)?(PACKAGE\s+BODY|PROCEDURE|FUNCTION|TRIGGER|PACKAGE|TABLE|VIEW)\s+(\w[\w$#]*(?:\.\w[\w$#]*)*)"
     );
     let boundaries: Vec<_> = defs.captures_iter(text).collect();
     let blocks = Blocks::new(if oracle { text } else { "" });
+    let mut covered = 0;
     for (index, decl) in boundaries.iter().enumerate() {
         let token = decl.get(0).unwrap();
+        if token.start() < covered {
+            continue;
+        }
         let name = decl[2].rsplit('.').next().unwrap();
         let kind = decl[1].to_ascii_lowercase();
         if kind == "table" || kind == "view" {
@@ -169,7 +183,8 @@ pub(super) fn routines(out: &mut Extractor<'_>, text: &str, oracle: bool) {
         let end = if oracle {
             blocks.end(token.end(), limit, name, package_body)
         } else {
-            token.start()
+            covered = spans.get(&token.start()).copied().unwrap_or(token.start());
+            covered
         };
         if package_body {
             let identity = format!("{name}$body");

@@ -34,7 +34,7 @@ pub(super) fn resolve_framework_calls(tx: &Transaction<'_>) -> Result<(Counts, C
         ORDER BY CASE f.kind WHEN 'INJECTS' THEN 0 ELSE 1 END, c.id")?;
     let mut implementors=tx.prepare("SELECT DISTINCT n.qualified_name FROM edges e JOIN nodes n ON n.qualified_name=e.source_qualified
         WHERE e.kind='INHERITS' AND n.language IN ('java','kotlin','scala') AND (?3 OR NOT n.is_test)
-        AND CASE WHEN ?4 THEN e.target_qualified=?1 ELSE coalesce(json_extract(e.extra,'$.java_type'),e.target_qualified) IN (?1,?2) END")?;
+        AND CASE WHEN ?4 THEN coalesce(json_extract(e.extra,'$.base_type'),e.target_qualified)=?1 ELSE coalesce(json_extract(e.extra,'$.java_type'),e.target_qualified) IN (?1,?2) END")?;
     let mut classes=tx.prepare("SELECT qualified_name,json_extract(extra,'$.java_kind'),json_extract(extra,'$.temporal_role') FROM nodes
         WHERE language='java' AND kind='Class' AND name=?1 AND (?2=?1 OR (CASE WHEN coalesce(json_extract(extra,'$.java_package'),'')='' THEN name
         ELSE json_extract(extra,'$.java_package')||'.'||substr(qualified_name,instr(qualified_name,'::')+2) END)=?2) ORDER BY id")?;

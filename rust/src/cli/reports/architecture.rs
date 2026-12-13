@@ -7,13 +7,7 @@ struct Coupling {
     count: usize,
     kinds: Vec<(String, usize)>,
 }
-pub(super) fn tokens(v: &Value) -> usize {
-    let raw = v.to_string();
-    raw.chars()
-        .map(|c| if c.is_ascii() { 1 } else { 6 * c.len_utf16() })
-        .sum::<usize>()
-        .div_ceil(4)
-}
+use super::usage::tokens;
 
 pub(super) fn run(conn: &Connection, args: &Value, hints: &Hints) -> Result<Value> {
     let cap = positive(args, "max_results", 100, 200)?;
@@ -121,18 +115,13 @@ pub(super) fn run(conn: &Connection, args: &Value, hints: &Hints) -> Result<Valu
     };
     let mut out = json!({"status":"ok","summary":format!("Architecture: {} communities, {total} {label}{}, {warning_count} warning(s)",groups.len(),shown(links.len(),total)),"communities":groups,"cross_community_edges":links,"warnings":warnings,"cross_community_edges_total":total,"truncated":total>links.len()||warning_count>warnings.len()});
     hints.add(&mut out, "get_architecture_overview_tool");
-    if baseline > 0 {
-        let returned = tokens(&out);
-        super::super::history::record(
-            conn,
-            "get_architecture_overview_tool",
-            "minimal",
-            None,
-            baseline,
-            returned,
-        );
-        let saved = baseline.saturating_sub(returned);
-        out["context_savings"] = json!({"estimated":true,"saved_tokens":saved,"saved_percent":((saved as f64/baseline as f64)*100.).round_ties_even() as usize});
-    }
+    usage::attach(
+        &mut out,
+        conn,
+        "get_architecture_overview_tool",
+        "minimal",
+        None,
+        baseline,
+    );
     Ok(out)
 }

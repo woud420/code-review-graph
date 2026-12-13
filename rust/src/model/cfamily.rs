@@ -19,7 +19,8 @@ pub struct Definition {
     pub params: Option<String>,
     pub doc: Option<String>,
     pub start: usize,
-    pub bases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub type_path: Option<String>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]

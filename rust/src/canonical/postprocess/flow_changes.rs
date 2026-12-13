@@ -70,8 +70,18 @@ pub(super) fn retrace(tx: &Transaction<'_>) -> Result<Option<HashSet<String>>> {
     if !scoped || crate::canonical::metadata(tx, "csharp_flows_dirty")?.as_deref() == Some("1") {
         return Ok(None);
     }
+    // A new production caller can disqualify a root in an unchanged file.
+    // Start from affected paths so SQLite need not scan every CALLS edge.
     tx.execute_batch(
-        "INSERT OR IGNORE INTO touched_flows SELECT f.id FROM flows f JOIN nodes n ON n.id=f.entry_point_id
+        "INSERT OR IGNORE INTO flow_candidates
+           SELECT target.qualified_name FROM affected a
+           CROSS JOIN edges e INDEXED BY idx_edges_file ON e.file_path=a.file AND e.kind='CALLS'
+           JOIN nodes caller ON caller.qualified_name=e.source_qualified
+           JOIN nodes target ON target.qualified_name=e.target_qualified
+           JOIN flows f ON f.entry_point_id=target.id
+           WHERE target.language IN ('javascript','typescript','tsx')
+             AND caller.kind NOT IN ('File','Test') AND NOT caller.is_test;
+         INSERT OR IGNORE INTO touched_flows SELECT f.id FROM flows f JOIN nodes n ON n.id=f.entry_point_id
              WHERE n.qualified_name IN (SELECT qn FROM flow_candidates);
          DELETE FROM flow_memberships WHERE flow_id IN (SELECT id FROM touched_flows);
          DELETE FROM flows WHERE id IN (SELECT id FROM touched_flows);

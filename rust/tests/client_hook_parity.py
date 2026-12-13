@@ -9,6 +9,8 @@ import subprocess
 import sys
 import tempfile
 
+from proposal_reference import proposal_reference
+
 
 CURSOR = "home/.cursor/hooks/"
 GEMINI = "repo/.gemini/hooks/"
@@ -91,6 +93,7 @@ def environment(base, source, native):
 def executions(source, binary):
     with tempfile.TemporaryDirectory(prefix="crg-client-hooks-") as directory:
         temp = Path(directory).resolve()
+        source = proposal_reference(source, temp, 1249)
         base = temp / "case"
         repo = base / 'repo café 🎈'
         repo.mkdir(parents=True)

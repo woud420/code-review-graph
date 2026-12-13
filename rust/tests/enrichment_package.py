@@ -63,7 +63,7 @@ def compare_package(upstream, native, env, reference):
         git(repo, "init", "-q")
         ref = reference | {"PYTHONPATH": os.pathsep.join([str(repo), reference["PYTHONPATH"]])}
         implementations = (
-            ("reference", [sys.executable, "-m", "code_review_graph"], ref),
+            ("reference", [sys.executable, str(Path(__file__).with_name("python_callback_reference.py"))], ref),
             ("native", [str(native)], env),
         )
         for args in (["build", "--enrich", "--skip-postprocess"], ["postprocess"], ["build", "--enrich"]):
