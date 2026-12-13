@@ -491,6 +491,43 @@ mod tests {
     use rusqlite::Connection;
 
     #[test]
+    fn certainty_only_writes_changed_edges_and_checks_coverage_at_the_source() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../schema.sql"))?;
+        db.execute_batch(
+            r#"INSERT INTO nodes(kind,name,qualified_name,file_path,updated_at)
+               VALUES ('Function','run','p::run','p',0);
+               INSERT INTO edges(kind,source_qualified,target_qualified,file_path,extra,updated_at) VALUES
+               ('CALLS','caller','p::run','p','{"confidence":0.65}',0),
+               ('TESTED_BY','p::run','external','p','{"scoped_resolved":true}',0),
+               ('REFERENCES','caller','other','p','{"ambiguous_targets":[]}',0);"#,
+        )?;
+        let update = include_str!("../certainty.sql");
+        assert_eq!(db.execute(update, [])?, 3);
+        assert_eq!(db.execute(update, [])?, 0);
+        let scores = || {
+            db.query_row(
+                "SELECT json_group_array(
+                     json_array(target_resolution, confidence_tier, confidence) ORDER BY id
+                 ) FROM edges",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+        };
+        assert_eq!(
+            scores()?,
+            r#"[["direct","EXTRACTED",0.65],[null,"INFERRED",0.8],["unresolved","AMBIGUOUS",0.4]]"#
+        );
+        db.execute("DELETE FROM nodes", [])?;
+        assert_eq!(db.execute(update, [])?, 2);
+        assert_eq!(
+            scores()?,
+            r#"[["unresolved","UNRESOLVED",0.2],[null,"UNRESOLVED",0.2],["unresolved","AMBIGUOUS",0.4]]"#
+        );
+        Ok(())
+    }
+
+    #[test]
     fn bare_calls_and_test_coverage_resolve_only_with_import_evidence() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         let tx = db.transaction()?;
