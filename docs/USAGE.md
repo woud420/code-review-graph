@@ -217,7 +217,7 @@ Writes one markdown page per detected community, plus an index, to `.code-review
 ```bash
 code-review-graph register /path/to/other/repo --alias mylib
 ```
-Then use `cross_repo_search_tool` to search every registered repository, or pass `repos=["mylib"]` to search a subset. `code-review-graph serve --http --multi-repo` runs one HTTP server for every registered repository; each tool call must then name one in `repo_root`.
+Use `cross_repo_search_tool` to search every registered repository, or pass `repos=["mylib"]` to search a subset. Start a shared stdio server with `code-review-graph serve --multi-repo`. Add `--http` to use HTTP. Both modes require the absolute path of a registered repository in `repo_root` for repository-specific calls.
 
 `code-review-graph repos` lists each repository's registered `data_dir`, marking
 missing directories with `[MISSING]`. If a registered directory disappears and

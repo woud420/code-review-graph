@@ -172,11 +172,11 @@ def saved_graph(command, repo, env, extended):
 
 
 def reference_cli_tree(python, cwd, env):
-    # Ask the installed reference parser for hidden spellings too. Every help result
-    # is subsequently obtained by launching the actual public command in each process.
+    # Keep the released parser inventory intact before rendering the fork's two
+    # extra contracts with argparse. The reference checkout remains unmodified.
     script = """
 import argparse, json
-from code_review_graph.cli import build_parser
+from code_review_graph.cli import build_parser, _SUBCOMMANDS
 entries = {}
 def walk(p, path):
     entries[path] = sorted(s for a in p._actions for s in a.option_strings)
@@ -185,7 +185,14 @@ def walk(p, path):
             for key, child in a.choices.items():
                 walk(child, (path + ' ' + key).strip())
 walk(build_parser(), '')
-print(json.dumps(entries))
+detect = _SUBCOMMANDS["detect-changes"]
+assert "--data-dir" not in entries["detect-changes"]
+detect.add_argument("--data-dir", help="Directory containing an existing graph.db for this invocation")
+serve = _SUBCOMMANDS["serve"]
+option = next(a for a in serve._actions if "--multi-repo" in a.option_strings)
+assert option.help.startswith("With --http, serve ")
+option.help = "Serve " + option.help.removeprefix("With --http, serve ")
+print(json.dumps([entries, {"detect-changes": detect.format_help(), "serve": serve.format_help()}]))
 """
     result = run([python, "-c", script], cwd, env)
     if result["exit"]:
@@ -238,7 +245,13 @@ def cli_inventory(results, reference, candidate, ref_daemon, daemon, tree, repo,
             a = run(expected + args, repo, env)
             b = run(actual + args, repo, candidate_env) if actual else None
             prefix = program + (" " + path if path else "")
-            results.check("help/" + prefix, a, b, cli=True)
+            workspace = results.inventory["workspace_help"].get(path) if program == "code-review-graph" else None
+            if workspace:
+                assert a["exit"] == 0 and a["stdout"] != workspace
+                results.check("workspace-help/" + prefix, dict(a, stdout=workspace), b, cli=True)
+                results.checks["workspace-help/" + prefix]["released"] = a
+            else:
+                results.check("help/" + prefix, a, b, cli=True)
             entry = {"reference": advertised_options(a["stdout"]) if a["exit"] == 0 else None,
                      "candidate": advertised_options(b["stdout"]) if b and b["exit"] == 0 else None}
             if program == "code-review-graph":
@@ -251,7 +264,11 @@ def cli_inventory(results, reference, candidate, ref_daemon, daemon, tree, repo,
                                   run(expected + probe, repo, env),
                                   run(actual + probe, repo, candidate_env) if actual else None, cli=True)
             records[path] = entry
-            results.check("flags/" + prefix, entry["reference"], entry["candidate"])
+            if workspace and path == "detect-changes":
+                results.check("workspace-flags/" + prefix, sorted(entry["reference"] + ["--data-dir"]),
+                              entry["candidate"])
+            else:
+                results.check("flags/" + prefix, entry["reference"], entry["candidate"])
             if b and b["exit"] == 0:
                 # Argparse also prints braces around ordinary positional choices.
                 # Only treat that section as subcommands at known dispatcher levels.
@@ -328,7 +345,7 @@ def capture(args, temp):
     result = Results()
     result.inventory["reference"] = {"revision": UPSTREAM_REV, "module": info[0], "distribution": info[1],
                                      "mcp": info[2], "fastmcp": info[3], "protocol": "2025-11-25"}
-    tree = reference_cli_tree(args.python, repo, env)
+    tree, result.inventory["workspace_help"] = reference_cli_tree(args.python, repo, env)
     pristine = temp / "pristine"
     shutil.copytree(repo, pristine)
     def reset(snapshot):
@@ -509,7 +526,7 @@ def main():
             print("  mismatch: " + ", ".join(failed[:4]) + (" ..." if len(failed) > 4 else ""))
     mismatches = sum(not check["match"] for name, check in result.checks.items() if not name.startswith("untested/"))
     untested = result.inventory["behavior_without_fixtures"]
-    print(f"{mismatches} observable differences. Behavioral fixtures still needed for "
+    print(f"{mismatches} unexpected differences. Behavioral fixtures still needed for "
           f"{len(untested['code-review-graph'])} primary CLI paths, {len(untested['crg-daemon'])} daemon paths, "
           f"and {len(untested['tools'])} MCP tools.")
     if mismatches:

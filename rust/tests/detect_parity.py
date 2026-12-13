@@ -1,6 +1,7 @@
 """Compare full CLI reports and MCP wire responses before and after edits/deletions."""
 
 import argparse
+import json
 import os
 from pathlib import Path
 import sqlite3
@@ -78,6 +79,33 @@ def compare_brief_sites(root, implementations):
     print("Independent indexes preserve within-file caller and test order; an old native index upgrades once")
 
 
+def compare_external_graph(repo, py, ref_env, rust, env):
+    graph = repo / ".code-review-graph"
+    external = repo.parent / "external graph"
+    empty = repo.parent / "empty"
+    empty.mkdir()
+    home = repo.parent / "read-only-home"
+    unused = repo.parent / "unused"
+    args = ["detect-changes", "--repo", str(repo), "--base", "HEAD"]
+    graph.rename(external)
+    try:
+        db = external / "graph.db"
+        before = db.read_bytes()
+        expected = run(py + args, repo, dict(ref_env, CRG_DATA_DIR=str(external)))
+        assert expected["exit"] == 0 and json.loads(expected["stdout"])["changed_functions"], expected
+        options = dict(env, CRG_HOME=str(home), CRG_DATA_DIR=str(unused))
+        actual = run(rust + args + ["--data-dir", str(external)], repo, options)
+        assert actual == expected, (expected, actual)
+        missing = run(rust + args + ["--data-dir", str(empty)], repo,
+                      dict(options, CRG_DATA_DIR=str(external)))
+        assert missing["exit"] == 1 and str(empty / "graph.db") in missing["stderr"], missing
+        assert not list(empty.iterdir()) and not graph.exists() and not unused.exists()
+        assert not (home / "registry.json").exists() and db.read_bytes() == before
+    finally:
+        external.rename(graph)
+    print("Explicit detect-changes graph matched the external reference and left registry and graph unchanged")
+
+
 def compare(root, binary, source):
     pinned_reference(source)
     repo = root / "repo"
@@ -142,6 +170,8 @@ def compare(root, binary, source):
                      for task in ("review", "debug", "refactor", "architecture", "other"))
         results = compare_calls(cases)
         wire_count += len(cases)
+        if phase == "edited":
+            compare_external_graph(repo, py, ref_env, rust, env)
         if phase == "deleted":
             removed = results[0]["removed_symbols"]
             assert any(r["name"] == "obsolete" and r["used_by_total"] for r in removed), removed

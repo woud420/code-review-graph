@@ -64,11 +64,19 @@ Use `uninstall --platform NAME` to remove a binding while retaining the graph. F
 
 ## Updates and discovery
 
+When run below your home directory, the CLI ignores the home directory's Git checkout and global graph registry during project discovery. This keeps plain projects separate from a dotfiles repository. A nearer Git checkout still works. To work on the home repository itself, start there or specify `--repo "$HOME"`.
+
+Use `detect-changes --data-dir /path/to/index` to read an existing external `graph.db` for a single review. The option overrides registry and environment settings without rewriting them.
+
 The first update of an older native index rebuilds the parser cache so unchanged files pick up the new import rules and distinct identities for same-named Rust functions. The public database stays on schema v15. Older native binaries cannot update the upgraded cache. Use a separate data directory when comparing versions.
 
 Builds and automatic change reviews skip files listed in the repository's `.code-review-graph/install-manifest.json` while they are untracked. Staging a file opts it into the graph. A missing or unreadable record leaves files visible.
 
-Import-cycle reports distinguish immediate dependencies, deferred loads and type-only imports. The TypeScript resolver reads JSONC and follows relative `extends` chains inside the project. As in Python, a config-only `update` leaves previously indexed consumers unchanged. Run `build` to refresh every consumer after changing alias or import settings. The native daemon refreshes aliases during its live indexing pass.
+Import-cycle reports distinguish immediate dependencies, deferred loads and type-only imports. The TypeScript resolver reads JSONC and follows relative `extends` chains inside the project. It checks the literal path before appending `.json`, so `../../tsconfig.base` can load `../../tsconfig.base.json`. Run `build` once to refresh existing graphs affected by this fix. As in Python, a config-only `update` leaves previously indexed consumers unchanged. The native daemon refreshes aliases during its live indexing pass.
+
+## Registered projects over stdio
+
+Use `code-review-graph register /absolute/path/to/project` for each checkout, then start the server with `code-review-graph serve --multi-repo`. It reads the registry on each request. Repository-specific calls need the absolute registered path in `repo_root`. They never fall back to the editor's working directory. Use `list_repos_tool` to discover the available paths. Leave off `--multi-repo` to keep normal single-project behavior.
 
 ## Runtime settings
 
@@ -77,6 +85,8 @@ The [environment variables](../README.md#environment-variables) apply to the nat
 `CRG_TOOL_TIMEOUT` bounds the wait for read-only graph calls. A timed-out worker can finish in the background. The server discards its result. Builds, postprocessing, embedding, wiki generation and refactor application always run to completion.
 
 ## Verification
+
+This branch previews four unmerged upstream proposals. The gate checks the [registered stdio transport](https://github.com/tirth8205/code-review-graph/pull/1239) against the released HTTP behavior and the [external review directory](https://github.com/tirth8205/code-review-graph/pull/1248) against the released `CRG_DATA_DIR` behavior. Their help pages and the additional flag are reported separately. Native tests cover [home-directory discovery](https://github.com/tirth8205/code-review-graph/pull/1264) and [dotted TypeScript configuration names](https://github.com/tirth8205/code-review-graph/pull/1200).
 
 The runtime comparisons cover serial and parallel parsing, mixed-edge impact scores, MCP timeouts and recovery, cache invalidation, watch plans and real daemon worker exits. Run `make compare-parser_settings_parity compare-impact_engines_parity compare-timeout_parity compare-embedding_parity compare-watch_settings_parity` to focus on these cases. The daemon comparison waits for three 30-second health checks. The macOS embeddings job also compares cached searches against the reference with NumPy installed.
 

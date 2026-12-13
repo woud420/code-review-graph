@@ -1,6 +1,8 @@
-pub(super) mod http;
+mod http;
 mod offload;
 mod prompts;
+mod routing;
+pub(super) mod transport;
 pub(super) mod worktree;
 use super::{query, registry, reports, search, store, wiki, wire};
 use anyhow::{Result, anyhow};
@@ -17,27 +19,9 @@ use std::{
 
 #[derive(Clone)]
 struct Server {
-    multi_repo: bool,
+    default_root: Option<PathBuf>,
     hints: Arc<reports::Hints>,
-    root: PathBuf,
     tools: Vec<Tool>,
-}
-
-impl Server {
-    async fn tool_root(&self, name: &str, args: &Map<String, Value>) -> Result<PathBuf> {
-        if matches!(name, "list_repos_tool" | "cross_repo_search_tool") {
-            return Ok(self.root.clone());
-        }
-        let requested = args.get("repo_root").and_then(Value::as_str);
-        if self.multi_repo {
-            let path = requested.map(str::to_owned);
-            return tokio::task::spawn_blocking(move || http::registered(path.as_deref())).await?;
-        }
-        if let Some(path) = requested.map(PathBuf::from) {
-            return tokio::task::spawn_blocking(move || super::absolute(&path)).await?;
-        }
-        Ok(self.root.clone())
-    }
 }
 
 fn docs(section: &str, root: &Path) -> Value {
@@ -59,7 +43,7 @@ fn docs(section: &str, root: &Path) -> Value {
 }
 
 fn call(
-    root: PathBuf,
+    root: Option<PathBuf>,
     name: &str,
     args: Map<String, Value>,
     hints: &reports::Hints,
@@ -73,6 +57,7 @@ fn call(
             json!({"status":"ok","summary":format!("{} registered repository(ies)",repos.len()),"repos":repos}),
         );
     }
+    let root = root.ok_or_else(|| anyhow!("missing repository for {name}"))?;
     let data = Value::Object(args);
     if name == "embed_graph_tool" {
         let db = store::database(&root, None);
@@ -188,10 +173,10 @@ impl ServerHandler for Server {
         let mut info: ServerConfig =
             serde_json::from_str(include_str!("../../../assets/cli/server.json"))
                 .expect("bundled server information");
-        if self.multi_repo {
+        if self.default_root.is_none() {
             info.instructions
                 .get_or_insert_with(String::new)
-                .push_str(http::INSTRUCTIONS);
+                .push_str(routing::INSTRUCTIONS);
         }
         info
     }
@@ -316,7 +301,7 @@ impl ServerHandler for Server {
     }
 }
 
-fn server(root: &Path, filter: Option<String>, multi_repo: bool) -> Result<Server> {
+fn server(default_root: Option<&Path>, filter: Option<String>) -> Result<Server> {
     let mut tools: Vec<Tool> =
         serde_json::from_str(include_str!("../../../assets/cli/tools.json"))?;
     let requested = filter
@@ -332,15 +317,13 @@ fn server(root: &Path, filter: Option<String>, multi_repo: bool) -> Result<Serve
         tools.retain(|t| names.contains(t.name.as_ref()));
     }
     Ok(Server {
-        multi_repo,
-        root: root.to_owned(),
+        default_root: default_root.map(Path::to_owned),
         hints: Arc::default(),
         tools,
     })
 }
 
-pub fn serve(root: &Path, filter: Option<String>) -> Result<()> {
-    let server = server(root, filter, false)?;
+fn stdio_server(server: Server) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?

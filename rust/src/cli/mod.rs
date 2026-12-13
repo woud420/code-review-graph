@@ -227,15 +227,15 @@ pub fn dispatch() -> Result<()> {
             )
         }
         Command::DetectChanges {
-            repo,
+            location,
             base,
             brief,
             churn,
             verify,
             details,
         } => {
-            let root = root(repo.as_deref(), false)?;
-            let db = store::database(&root, None);
+            let root = root(location.repo.as_deref(), false)?;
+            let db = store::database(&root, location.data_dir.as_deref());
             let conn = store::open(&db)?;
             store::check_root(&conn, &db, &root)?;
             reports::detect::print(
@@ -321,9 +321,9 @@ pub fn dispatch() -> Result<()> {
             repo,
             tools,
             auto_watch,
-            http,
+            transport,
             multi_worktree,
-        } => http.run(repo.as_deref(), tools, auto_watch, multi_worktree),
+        } => transport.run(repo.as_deref(), tools, auto_watch, multi_worktree),
         Command::Mcp {
             repo,
             auto_watch,
@@ -332,8 +332,7 @@ pub fn dispatch() -> Result<()> {
             if multi_worktree {
                 return mcp::worktree::serve("mcp", repo.as_deref(), None, auto_watch);
             }
-            let root = root(repo.as_deref(), false)?;
-            watch::with_auto(&root, auto_watch, || mcp::serve(&root, None))
+            mcp::transport::Options::default().run(repo.as_deref(), None, auto_watch, false)
         }
         Command::Visualize(options) => visualize::run(options),
         Command::Wiki { location, force } => {

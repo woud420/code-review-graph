@@ -44,7 +44,7 @@ code-review-graph uninstall -y                 # Apply without asking
 # Build and update
 code-review-graph build                        # Full build
 code-review-graph build --data-dir /mnt/graphs/myrepo  # Keep graph.db outside the repo (or set CRG_DATA_DIR); also on update,
-                                                #   postprocess, embed, watch, status, context-history, forget, visualize, wiki, dead-code
+                                                #   postprocess, embed, watch, status, detect-changes, context-history, forget, visualize, wiki, dead-code
 code-review-graph build --skip-flows           # Parse + signatures + FTS only
 code-review-graph build --skip-postprocess     # Raw parse only
 code-review-graph build -q                     # No output (-q/--quiet also on update and status)
@@ -99,6 +99,7 @@ code-review-graph visualize --seed-symbol login --sidecar   # payload in graph.d
 code-review-graph detect-changes               # Risk-scored change analysis (read-only): the last commit
                                                 #   (HEAD~1) plus uncommitted and new files
 code-review-graph detect-changes --base HEAD~3 # Custom base revision (one Git does not know: exit 1)
+code-review-graph detect-changes --data-dir /mnt/graphs/myrepo  # Read an existing external graph for this review
 code-review-graph detect-changes --base origin/main # Branch refs use their merge base with HEAD
 code-review-graph detect-changes --brief       # Summary, the top three things to review, and the token-savings panel
 code-review-graph detect-changes --brief --verify  # ...and cross-check against tiktoken
@@ -172,6 +173,7 @@ code-review-graph enrich                       # Graph context for a search or r
 
 # Server
 code-review-graph serve                        # Start MCP server (stdio)
+code-review-graph serve --multi-repo           # Use registered repositories over stdio
 code-review-graph serve --auto-watch           # Also watch for file changes while the server runs
 code-review-graph serve --http                 # Streamable HTTP on 127.0.0.1:5555 (--host, --port)
 code-review-graph serve --http --multi-repo    # One HTTP server for every registered repository
@@ -180,18 +182,18 @@ code-review-graph serve --multi-worktree --repo /path/to/repo  # One stdio sessi
 code-review-graph mcp                          # Alias for serve; accepts --repo, --auto-watch and --multi-worktree
 ```
 
-`--multi-repo` lets one `serve --http` process serve several repositories, so
-the embedding model is loaded once. It serves the repositories in the registry
-(`code-review-graph register <path>`), read again on every call, so `register`
-and `unregister` take effect without a restart. Every tool call must pass
-`repo_root`, the absolute path of a registered repository; `list_repos_tool`
-lists them. A call with no `repo_root`, a relative path or a path that is not
+`serve --multi-repo` serves several repositories over stdio. Add `--http`
+to use HTTP. Register each checkout with `code-review-graph register <path>`.
+Both transports read the registry on every call, so `register` and
+`unregister` take effect without a restart. Repository-specific calls require
+`repo_root`, the absolute path of a registered repository. The registry tools
+`list_repos_tool` and `cross_repo_search_tool` work without a root.
+A repository-specific call with no `repo_root`, a relative path or a path that is not
 registered is refused with a message saying so. It never falls back to `--repo`
 or the server's working directory. The usual project-root check still applies.
-`--multi-repo` needs `--http` and cannot be combined with `--repo`,
+`--multi-repo` cannot be combined with `--repo`,
 `--auto-watch`, `--multi-worktree` or `CRG_DATA_DIR`. To keep several graphs
-current, run the daemon (`code-review-graph daemon`). Without `--multi-repo`,
-`serve --http` keeps the old fallback.
+current, run the daemon (`code-review-graph daemon`).
 
 `--multi-worktree` is an opt-in stdio mode for parallel reviews. The server
 starts one regular `serve --repo <root>` child lazily for the primary checkout
@@ -229,6 +231,9 @@ A hook or CI job can tell these apart without reading the message. `75` is
   full rebuild.
 - `update` prints a `Warning:` line on stderr naming files that failed to
   parse. Those files keep their previous graph rows.
+- `detect-changes --data-dir DIR` uses `DIR/graph.db` for this invocation. It
+  takes precedence over the registry and `CRG_DATA_DIR`. It leaves the registry
+  unchanged and exits 1 if the graph is missing.
 - `detect-changes --brief` is read-only against the existing graph and takes
   about a second. `update --brief` re-parses changed files first, then prints
   the same summary and panel. Use `update --brief` after a rebase or a large
@@ -419,10 +424,9 @@ watchers. No tmux or screen is needed.
 
 ## MCP Tools
 
-Every `repo_root` parameter is optional and auto-detected from the current
-directory when omitted. The one exception is `serve --http --multi-repo`, where
-every call must pass the absolute path of a registered repository (see Server
-below).
+By default the server detects the repository from its current directory when
+`repo_root` is omitted. With `serve --multi-repo` over stdio or HTTP, pass the
+absolute path of a registered repository for each repository-specific call.
 
 Every tool carries `readOnlyHint: true` except the five that write:
 `build_or_update_graph_tool`, `run_postprocess_tool`, `embed_graph_tool`,

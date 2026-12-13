@@ -505,6 +505,7 @@ code-review-graph detect-changes --brief --base main  # Against the merge base o
 code-review-graph update --brief                 # Refresh graph + same panel
 code-review-graph detect-changes --brief --verify  # Cross-check against tiktoken
 code-review-graph detect-changes --details all  # Add graph context to the JSON
+code-review-graph detect-changes --data-dir /path/to/graph  # Read this directory's graph.db once
 code-review-graph context-history  # Trend of the opt-in savings log (CRG_CONTEXT_HISTORY=1)
 code-review-graph register <path>  # Register repo in the multi-repo registry
 code-review-graph unregister <path|alias>  # Remove repo from the registry
@@ -516,6 +517,7 @@ code-review-graph eval --all       # Run every evaluation benchmark
 code-review-graph serve            # Start the MCP server (stdio)
 code-review-graph serve --http     # MCP over Streamable HTTP on localhost:5555
 code-review-graph serve --http --multi-repo  # One HTTP server for every registered repo
+code-review-graph serve --multi-repo  # One stdio server for registered repos
 code-review-graph serve --multi-worktree  # One child server per linked Git worktree
 ```
 

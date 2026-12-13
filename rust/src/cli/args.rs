@@ -218,8 +218,8 @@ pub enum Command {
     },
     /// Analyse change impact against the stored graph.
     DetectChanges {
-        #[arg(long)]
-        repo: Option<PathBuf>,
+        #[command(flatten)]
+        location: Location,
         #[arg(long, default_value = "HEAD~1")]
         base: String,
         #[arg(long)]
@@ -315,7 +315,7 @@ pub enum Command {
     /// Run the MCP server over stdio or HTTP.
     Serve {
         #[command(flatten)]
-        http: super::mcp::http::Options,
+        transport: super::mcp::transport::Options,
         #[arg(long)]
         auto_watch: bool,
         #[arg(long)]

@@ -4,6 +4,10 @@
 
 ### Added
 
+- The Rust CLI can serve registered repositories over stdio with
+  `serve --multi-repo`. The new `detect-changes --data-dir DIR` option
+  selects an existing external graph for a single review.
+
 - The fork builds macOS ARM64 and Linux x86-64 archives with the optional
   native local-embedding provider. Each archive includes the CLI, daemon,
   renderer and full grammar pack.
@@ -24,6 +28,11 @@
   fails, and takes `--json`.
 
 ### Changed
+
+- Native project discovery ignores a home-directory dotfiles checkout and
+  global graph registry when starting in a subdirectory. A TypeScript
+  `extends` path such as `./tsconfig.base` tries the literal file first,
+  then `./tsconfig.base.json`. Rebuild affected graphs to refresh aliases.
 
 - The reference that `get_docs_section_tool` serves no longer sets a budget of
   800 tokens per task, and says that `detail_level="minimal"` drops source, so

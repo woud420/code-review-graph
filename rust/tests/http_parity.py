@@ -13,6 +13,7 @@ import tempfile
 import time
 
 from differential import verify_source
+from mcp_contract import WireClient
 
 
 @contextmanager
@@ -100,6 +101,31 @@ async def single(tests, port):
             return handshake.instructions, listing.model_dump(by_alias=True), tests["_payload"](result)
 
 
+def check_registered_stdio(cli, base, env, http):
+    # Compare the new transport to the reference's registered HTTP mode. At this
+    # point repo_a has been unregistered while repo_b is still available.
+    client = WireClient([*cli, "serve", "--multi-repo"], base, env)
+    try:
+        def request(method, params):
+            return client.call(method, params)["response"]["result"]
+
+        hello = request("initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
+                                       "clientInfo": {"name": "registry", "version": "1"}})
+        client.send({"method": "notifications/initialized"})
+        assert hello["instructions"] == http[0]
+        assert [tool["name"] for tool in request("tools/list", {})["tools"]] == [
+            tool["name"] for tool in http[1]["tools"]]
+        errors = []
+        for path in (None, "relative", str(base/"stranger"), str(base/"repo_a")):
+            args = {"repo_root": path} if path else {}
+            reply = request("tools/call", {"name": "list_graph_stats_tool", "arguments": args})
+            assert reply.get("isError"), reply
+            errors.append(" ".join(b["text"] for b in reply["content"] if b["type"] == "text"))
+        assert errors == http[2], (errors, http[2])
+    finally:
+        client.close()
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--upstream", required=True, type=Path)
@@ -128,7 +154,14 @@ def main():
             with running(cli, base/"repo_a", env, ["--repo", str(base/"repo_b"), "--tools", "get_docs_section_tool"]) as port:
                 scoped = asyncio.run(asyncio.wait_for(single(tests, port), 15))
             errors = []
-            for flags in (["--port", "5554"], ["--host", "localhost"], ["--multi-repo"],
+            if index == 0:
+                released = subprocess.run([*cli, "serve", "--multi-repo"], env=env,
+                                          capture_output=True, timeout=5)
+                assert released.returncode == 2 and b"--multi-repo requires --http" in released.stderr
+            else:
+                check_registered_stdio(cli, base, env, observed[0][0])
+            for flags in (["--port", "5554"], ["--host", "localhost"],
+                          ["--http", "--multi-repo", "--multi-worktree"],
                           ["--http", "--multi-repo", "--repo", str(base/"repo_a")],
                           ["--http", "--multi-repo", "--auto-watch"]):
                 proc = subprocess.run([*cli, "serve", *flags], env=env, capture_output=True, timeout=5)
@@ -138,6 +171,7 @@ def main():
         for i, name in enumerate(("multi-repo", "header handling", "single-repo", "CLI validation")):
             assert observed[0][i] == observed[1][i], name
     print("HTTP parity: concurrent registered repositories, live unregister, handshake, tool catalog, scoped single-repo sessions, eight Host/Origin checks and five CLI errors matched")
+    print("Native registered stdio matched the released HTTP handshake, tool names and four refusals")
 
 
 if __name__ == "__main__":

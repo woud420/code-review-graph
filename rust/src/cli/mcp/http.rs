@@ -1,5 +1,4 @@
-use super::super::registry;
-use anyhow::{Result, bail};
+use anyhow::Result;
 use axum::{
     Router,
     extract::{Request, State},
@@ -11,55 +10,7 @@ use rmcp::transport::{
     StreamableHttpServerConfig, StreamableHttpService,
     streamable_http_server::session::local::LocalSessionManager,
 };
-use std::{
-    net::IpAddr,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
-
-pub(super) const INSTRUCTIONS: &str = "\nThis server serves several repositories: pass repo_root, the absolute path of a registered repository, on every call. list_repos_tool lists them.";
-
-fn printable(path: &str) -> String {
-    path.chars()
-        .filter(|&c| c == '\t' || c == '\n' || c >= ' ')
-        .take(256)
-        .collect()
-}
-
-pub(super) fn registered(requested: Option<&str>) -> Result<PathBuf> {
-    let Some(raw) = requested.filter(|p| !p.is_empty()) else {
-        bail!(
-            "repo_root is required. This server serves several repositories (serve --multi-repo), so every call must name one: pass the absolute path of a registered repository. list_repos_tool lists them."
-        );
-    };
-    let path = Path::new(raw);
-    if !path.is_absolute() {
-        bail!(
-            "repo_root must be an absolute path on this server, got: {}",
-            printable(raw)
-        );
-    }
-    if raw.contains('\0') {
-        bail!("repo_root cannot be checked: embedded null byte");
-    }
-    let wanted = match path.canonicalize() {
-        Ok(path) => path,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => path.to_owned(),
-        Err(e) => bail!("repo_root cannot be checked: {e}"),
-    };
-    // Reload on every request so unregister takes effect in existing sessions.
-    for entry in registry::list()? {
-        if let Some(known) = entry["path"].as_str()
-            && Path::new(known).canonicalize().is_ok_and(|p| p == wanted)
-        {
-            return Ok(wanted);
-        }
-    }
-    bail!(
-        "repo_root is not a registered repository: {}. This server only serves registered repositories: run `code-review-graph register <path>` to add one, or call list_repos_tool to see them.",
-        printable(&wanted.to_string_lossy())
-    )
-}
+use std::{net::IpAddr, sync::Arc};
 
 fn loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
@@ -165,14 +116,7 @@ async fn session_response(request: Request, next: Next) -> Response {
     response
 }
 
-pub(in crate::cli) fn serve(
-    root: &Path,
-    tools: Option<String>,
-    host: &str,
-    port: u16,
-    multi_repo: bool,
-) -> Result<()> {
-    let server = super::server(root, tools, multi_repo)?;
+pub(super) fn serve(server: super::Server, host: &str, port: u16) -> Result<()> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -202,77 +146,4 @@ pub(in crate::cli) fn serve(
             axum::serve(listener, app).await?;
             Ok(())
         })
-}
-
-#[derive(clap::Args)]
-pub(in crate::cli) struct Options {
-    #[arg(long)]
-    http: bool,
-    #[arg(long)]
-    host: Option<String>,
-    #[arg(long)]
-    port: Option<u16>,
-    #[arg(long)]
-    multi_repo: bool,
-}
-
-impl Options {
-    pub(in crate::cli) fn run(
-        self,
-        repo: Option<&Path>,
-        tools: Option<String>,
-        auto_watch: bool,
-        multi_worktree: bool,
-    ) -> Result<()> {
-        let error = if self.port.is_some() && !self.http {
-            Some("--port requires --http")
-        } else if self.host.is_some() && !self.http {
-            Some("--host requires --http")
-        } else if self.multi_repo && !self.http {
-            Some("--multi-repo requires --http")
-        } else if self.multi_repo && multi_worktree {
-            Some("--multi-repo cannot be combined with --multi-worktree")
-        } else if self.multi_repo && repo.is_some() {
-            Some(
-                "--multi-repo serves the repositories in the registry; drop --repo and run `code-review-graph register <path>` for each one",
-            )
-        } else if self.multi_repo && auto_watch {
-            Some(
-                "--multi-repo cannot be combined with --auto-watch; use `code-review-graph daemon` to watch several repositories",
-            )
-        } else if self.multi_repo
-            && std::env::var("CRG_DATA_DIR").is_ok_and(|s| !s.trim().is_empty())
-        {
-            Some(
-                "--multi-repo cannot be combined with CRG_DATA_DIR, which would put every repository's graph in one database; use per-repository Registry data_dir entries instead",
-            )
-        } else if multi_worktree && self.http {
-            Some("--multi-worktree is only supported for stdio")
-        } else {
-            None
-        };
-        if let Some(message) = error {
-            eprintln!(
-                "usage: code-review-graph serve [-h] [--repo REPO] [--auto-watch]\n                               [--multi-worktree] [--tools TOOLS] [--http]\n                               [--host ADDR] [--port PORT] [--multi-repo]\ncode-review-graph serve: error: {message}"
-            );
-            std::process::exit(2);
-        }
-        if multi_worktree {
-            return super::worktree::serve("serve", repo, tools, auto_watch);
-        }
-        let root = super::super::root(repo, false)?;
-        super::super::watch::with_auto(&root, auto_watch, || {
-            if self.http {
-                serve(
-                    &root,
-                    tools,
-                    self.host.as_deref().unwrap_or("127.0.0.1"),
-                    self.port.unwrap_or(5555),
-                    self.multi_repo,
-                )
-            } else {
-                super::serve(&root, tools)
-            }
-        })
-    }
 }

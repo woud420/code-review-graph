@@ -36,7 +36,7 @@ fn provenance(root: &Path) -> Result<Value> {
     store::provenance(&conn, root)
 }
 
-fn expired(name: &str, limit: Duration, root: &Path) -> Value {
+fn expired(name: &str, limit: Duration, root: Option<&Path>) -> Value {
     let hint = if name == "detect_changes_tool" {
         "Reduce scope with CRG_MAX_CHANGED_FUNCS / CRG_MAX_TRANSITIVE_FRONTIER, or increase CRG_TOOL_TIMEOUT."
     } else {
@@ -44,7 +44,7 @@ fn expired(name: &str, limit: Duration, root: &Path) -> Value {
     };
     let message = format!("{name} timed out after {}s. {hint}", limit.as_secs());
     let mut data = json!({"status": "error", "error": message, "summary": message});
-    if name != "cross_repo_search_tool"
+    if let Some(root) = root
         && let Ok(graph) = provenance(root)
         && graph.as_object().is_some_and(|obj| !obj.is_empty())
     {
@@ -55,8 +55,8 @@ fn expired(name: &str, limit: Duration, root: &Path) -> Value {
 
 pub(super) async fn run(
     name: &str,
-    root: PathBuf,
-    work: impl FnOnce(PathBuf) -> Result<Value> + Send + 'static,
+    root: Option<PathBuf>,
+    work: impl FnOnce(Option<PathBuf>) -> Result<Value> + Send + 'static,
 ) -> Result<Result<Value>, JoinError> {
     let Some(limit) = budget(name, env_int("CRG_TOOL_TIMEOUT", 0)) else {
         return spawn_blocking(move || work(root)).await;
@@ -67,7 +67,7 @@ pub(super) async fn run(
         Ok(result) => result,
         Err(_) => {
             let name = name.to_owned();
-            spawn_blocking(move || Ok(expired(&name, limit, &root))).await
+            spawn_blocking(move || Ok(expired(&name, limit, root.as_deref()))).await
         }
     }
 }
