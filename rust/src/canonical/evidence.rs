@@ -4,6 +4,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
+#[derive(Default)]
 pub(super) struct ReturnIndex(HashMap<String, HashMap<String, String>>);
 
 impl ReturnIndex {

@@ -542,6 +542,16 @@ mod tests {
             scores()?,
             r#"[["unresolved","UNRESOLVED",0.2],[null,"UNRESOLVED",0.2],["unresolved","AMBIGUOUS",0.4]]"#
         );
+        assert_eq!(db.execute(update, [])?, 0);
+        db.execute("UPDATE edges SET extra=json_object('ambiguous_targets',json_array()) WHERE kind='CALLS'", [])?;
+        assert_eq!(db.execute(update, [])?, 1);
+        assert!(scores()?.starts_with(r#"[["unresolved","AMBIGUOUS",0.4]"#));
+        db.execute("INSERT INTO nodes(kind,name,qualified_name,file_path,updated_at) VALUES ('Function','run','p::run','p',0)", [])?;
+        assert_eq!(db.execute(update, [])?, 2);
+        assert_eq!(
+            scores()?,
+            r#"[["direct","EXTRACTED",1.0],[null,"INFERRED",0.8],["unresolved","AMBIGUOUS",0.4]]"#
+        );
         Ok(())
     }
 

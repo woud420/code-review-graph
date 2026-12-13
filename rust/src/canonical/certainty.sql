@@ -19,6 +19,9 @@ WITH tiers AS MATERIALIZED (
       LEFT JOIN nodes n ON n.qualified_name =
           CASE WHEN e.kind = 'TESTED_BY' THEN e.source_qualified ELSE e.target_qualified END
      WHERE e.kind IN ('CALLS', 'REFERENCES', 'TESTED_BY')
+       AND NOT (n.id IS NULL AND e.confidence_tier IS 'UNRESOLVED' AND e.confidence IS 0.2
+                AND (e.kind = 'TESTED_BY' OR e.target_resolution IS 'unresolved')
+                AND json_type(e.extra, '$.ambiguous_targets') IS NULL)
 ), scores AS (
     SELECT id, resolution, tier,
            CASE tier WHEN 'AMBIGUOUS' THEN 0.4 WHEN 'UNRESOLVED' THEN 0.2

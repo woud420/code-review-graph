@@ -814,7 +814,12 @@ fn replace_edges(tx: &Transaction) -> Result<()> {
                 JOIN nodes n ON n.qualified_name=e.source WHERE e.kind='CALLS' AND n.kind='Test' AND (n.language NOT IN ('rescript','vbnet') OR EXISTS(SELECT 1 FROM nodes f WHERE f.qualified_name=e.path AND f.is_test))
                 ORDER BY e.rowid
                 ON CONFLICT DO UPDATE SET occurrences=occurrences+excluded.occurrences;
-            INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at)
-                SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec') FROM imported ORDER BY rowid")?;
+            -- Seed bare calls at their unresolved score. Postprocessing still reconciles
+            -- targets that resolve, become ambiguous or carry explicit confidence.
+            INSERT INTO edges(kind,source_qualified,target_qualified,file_path,line,target_resolution,extra,updated_at,confidence_tier,confidence)
+                SELECT kind,source,target,path,line,resolution,extra,unixepoch('subsec'),
+                       CASE WHEN kind='CALLS' AND resolution='unresolved' THEN 'UNRESOLVED' ELSE 'EXTRACTED' END,
+                       CASE WHEN kind='CALLS' AND resolution='unresolved' THEN 0.2 ELSE 1.0 END
+                FROM imported ORDER BY rowid")?;
     Ok(())
 }

@@ -514,6 +514,7 @@ dependencies = [
  "lbfgsb",
  "notify",
  "pkg-config",
+ "rayon",
  "regex",
  "rmcp",
  "rusqlite",

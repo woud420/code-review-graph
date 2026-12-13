@@ -22,6 +22,9 @@ pub(super) fn resolve_framework_calls(tx: &Transaction<'_>) -> Result<(Counts, C
         ..Default::default()
     };
     let mut temporal_counts = Counts::default();
+    if spring.files_indexed == 0 {
+        return Ok((spring, temporal_counts));
+    }
     let mut handled = std::collections::HashSet::new();
     let mut reads=tx.prepare("SELECT c.id,c.target_qualified,c.extra,src.is_test,f.kind,f.target_qualified,json_extract(f.extra,'$.java_type')
         FROM edges f JOIN nodes owner ON owner.qualified_name=f.source_qualified AND owner.language='java'

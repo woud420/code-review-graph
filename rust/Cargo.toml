@@ -47,6 +47,7 @@ globset = "0.4"
 hex = "0.4"
 ignore = "0.4"
 indexmap = "2"
+rayon = "1.12"
 regex = "1"
 rmcp = { version = "3.11", features = ["transport-io", "transport-streamable-http-server"] }
 rusqlite = { version = "0.41", features = ["bundled"] }

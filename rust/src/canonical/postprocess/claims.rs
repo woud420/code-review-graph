@@ -2,7 +2,13 @@ use anyhow::Result;
 use rusqlite::{Transaction, params};
 
 pub(super) fn settle(tx: &Transaction<'_>) -> Result<()> {
-    let files = "file_path IN (SELECT file_path FROM nodes WHERE kind='File' AND language IN ('rust','javascript','typescript','tsx','vue'))";
+    let owners = "SELECT file_path FROM nodes WHERE kind='File' AND language IN ('rust','javascript','typescript','tsx','vue')";
+    if !tx.query_row(&format!("SELECT EXISTS({owners})"), [], |r| {
+        r.get::<_, bool>(0)
+    })? {
+        return Ok(());
+    }
+    let files = format!("file_path IN ({owners})");
     for (kind, column, managed) in [
         ("CALLS", "target_qualified", "bare_call_target"),
         ("TESTED_BY", "source_qualified", "bare_tested_by_source"),

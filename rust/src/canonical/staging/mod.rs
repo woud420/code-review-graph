@@ -1,12 +1,14 @@
+mod snapshots;
 use super::{
-    Source, Writer, begin_edges, embeddings, evidence, file_hashes, hcl, imports::typescript,
-    postprocess, replace_edges,
+    Writer, begin_edges, embeddings, evidence, file_hashes, hcl, imports::typescript, postprocess,
+    replace_edges,
 };
 use crate::model::ParsedFile;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use rusqlite::{Connection, Transaction};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeMap, fs, path::Path};
+use snapshots::{read_facts, read_source};
+use std::{collections::BTreeMap, path::Path};
 
 pub(super) struct Manifest {
     pub digest: String,
@@ -27,22 +29,6 @@ fn is_sql(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .is_some_and(crate::parser::sql::supports)
-}
-
-fn read_source(path: &Path, relative: &str, hash: &str) -> Result<Vec<u8>> {
-    let data = fs::read(path)?;
-    ensure!(
-        blake3::hash(&data).to_hex().as_str() == hash,
-        "source changed while indexing: {relative}"
-    );
-    Ok(data)
-}
-
-fn read_facts(staging: &Connection, relative: &str) -> Result<ParsedFile> {
-    let mut query = staging.prepare_cached("SELECT facts FROM files WHERE path=?")?;
-    let mut rows = query.query([relative])?;
-    let row = rows.next()?.context("missing staged file")?;
-    Ok(serde_json::from_str(row.get_ref(0)?.as_str()?)?)
 }
 
 fn model_changed(tx: &Transaction<'_>, path: &str, facts: &ParsedFile) -> Result<bool> {
@@ -213,20 +199,23 @@ impl Writer<'_> {
         digests: &BTreeMap<&str, (&str, String)>,
         full: bool,
     ) -> Result<hcl::Counts> {
-        let returns = evidence::ReturnIndex::read(self.staging)?;
-        for absolute in affected {
-            let relative = Path::new(absolute)
-                .strip_prefix(self.root)?
-                .to_str()
-                .context("non UTF-8 repository path")?;
-            let Some((hash, sha)) = digests.get(relative) else {
-                continue;
-            };
-            let data = read_source(Path::new(absolute), relative, hash)?;
-            let facts = read_facts(self.staging, relative)?;
-            let source = Source::from_snapshot(Path::new(relative), &data, &facts)?;
-            self.materialize_file(tx, relative, &facts, &source, sha, &returns)?;
-        }
+        let returns = if affected
+            .iter()
+            .any(|p| crate::parser::has_extension(p, "py"))
+        {
+            evidence::ReturnIndex::read(self.staging)?
+        } else {
+            evidence::ReturnIndex::default()
+        };
+        snapshots::visit(
+            self.staging,
+            self.root,
+            affected,
+            digests,
+            |relative, facts, source, sha| {
+                self.materialize_file(tx, relative, facts, source, sha, &returns)
+            },
+        )?;
         replace_edges(tx)?;
         self.hcl.rebind(tx, full)
     }
