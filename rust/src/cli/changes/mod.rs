@@ -14,7 +14,7 @@ fn scalar(root: &Path, args: &[&str]) -> Result<String> {
         String::new()
     })
 }
-pub(super) fn resolve_base(root: &Path, base: &str) -> Result<String> {
+fn resolve_base(root: &Path, base: &str) -> Result<String> {
     if code_review_graph_rs::git::svn::working_copy(root) {
         return Ok(base.to_owned());
     }
@@ -27,14 +27,17 @@ pub(super) fn resolve_base(root: &Path, base: &str) -> Result<String> {
         return Err(unknown());
     }
     let mut resolved = base.to_owned();
-    let symbolic = scalar(
-        root,
-        &["rev-parse", "--symbolic-full-name", "--verify", base],
-    )?;
-    if symbolic.starts_with("refs/heads/") || symbolic.starts_with("refs/remotes/") {
-        let ancestor = scalar(root, &["merge-base", base, "HEAD"])?;
-        if !ancestor.is_empty() {
-            resolved = ancestor;
+    // Ancestor expressions and ranges cannot name a branch. Still verify each commit below.
+    if !base.contains(['~', '^']) && !base.contains("..") {
+        let symbolic = scalar(
+            root,
+            &["rev-parse", "--symbolic-full-name", "--verify", base],
+        )?;
+        if symbolic.starts_with("refs/heads/") || symbolic.starts_with("refs/remotes/") {
+            let ancestor = scalar(root, &["merge-base", base, "HEAD"])?;
+            if !ancestor.is_empty() {
+                resolved = ancestor;
+            }
         }
     }
     let has_git = root.ancestors().any(|d| d.join(".git").exists());
@@ -74,12 +77,17 @@ pub(super) fn resolve_base(root: &Path, base: &str) -> Result<String> {
 }
 
 pub(super) fn discover(root: &Path, base: &str) -> Result<Vec<String>> {
+    Ok(discover_with_base(root, base)?.0)
+}
+
+pub(super) fn discover_with_base(root: &Path, base: &str) -> Result<(Vec<String>, String)> {
     let resolved = resolve_base(root, base)?;
-    code_review_graph_rs::git::changed_paths(
+    let files = code_review_graph_rs::git::changed_paths(
         root,
         &resolved,
         code_review_graph_rs::git::Scope::Review,
-    )
+    )?;
+    Ok((files, resolved))
 }
 
 pub(super) fn paths(root: &Path, args: &serde_json::Value) -> Result<Vec<String>> {
@@ -87,6 +95,18 @@ pub(super) fn paths(root: &Path, args: &serde_json::Value) -> Result<Vec<String>
         return Ok(serde_json::from_value(value.clone())?);
     }
     discover(root, args["base"].as_str().unwrap_or("HEAD~1"))
+}
+
+pub(super) fn paths_with_base(
+    root: &Path,
+    args: &serde_json::Value,
+) -> Result<(Vec<String>, String)> {
+    let base = args["base"].as_str().unwrap_or("HEAD~1");
+    if args["changed_files"].is_null() {
+        discover_with_base(root, base)
+    } else {
+        Ok((paths(root, args)?, resolve_base(root, base)?))
+    }
 }
 
 mod diff;

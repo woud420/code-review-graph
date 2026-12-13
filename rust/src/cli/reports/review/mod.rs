@@ -17,15 +17,8 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value) -> Result<Value>
     let line_cap = positive(args, "max_lines_per_file", 200, 500)?;
     let detail = args["detail_level"].as_str().unwrap_or("standard");
     let depth = integer(args, "max_depth", 2)?;
-    let base = args["base"].as_str().unwrap_or("HEAD~1");
-    let files = match changes::paths(root, args) {
-        Ok(f) => f,
-        Err(e) => {
-            return Ok(json!({"status":"error","error":e.to_string(),"summary":e.to_string()}));
-        }
-    };
-    let base = match changes::resolve_base(root, base) {
-        Ok(b) => b,
+    let (files, base) = match changes::paths_with_base(root, args) {
+        Ok(pair) => pair,
         Err(e) => {
             return Ok(json!({"status":"error","error":e.to_string(),"summary":e.to_string()}));
         }

@@ -63,7 +63,7 @@ pub(super) struct ChangeSet {
 
 fn in_file(conn: &Connection, path: &Path) -> Result<Vec<(Value, Value)>> {
     Ok(conn
-        .prepare("SELECT * FROM nodes WHERE file_path=?1")?
+        .prepare_cached("SELECT * FROM nodes WHERE file_path=?1")?
         .query_map([path.to_string_lossy()], |r| {
             Ok((
                 node(r)?,
@@ -201,9 +201,10 @@ pub(super) fn run(
             }
         }
         nodes.append(&mut after);
+        let diff_paths: HashSet<_> = diff.iter().map(|d| root.join(&d.path)).collect();
         for f in files {
             let path = root.join(f);
-            if diff.iter().any(|d| root.join(&d.path) == path) {
+            if diff_paths.contains(&path) {
                 continue;
             }
             let Ok(rel) = path.strip_prefix(root) else {

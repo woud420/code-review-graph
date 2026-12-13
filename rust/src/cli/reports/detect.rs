@@ -274,11 +274,11 @@ pub(in crate::cli) fn update_brief(
     requested: &str,
     verify: bool,
 ) -> Result<()> {
-    let changed = changes::discover(root, requested).map_err(|e| anyhow::anyhow!("Error: {e}"))?;
+    let (changed, brief_base) =
+        changes::discover_with_base(root, requested).map_err(|e| anyhow::anyhow!("Error: {e}"))?;
     if changed.is_empty() {
         return Ok(());
     }
-    let brief_base = changes::resolve_base(root, requested)?;
     let _lock = code_review_graph_rs::canonical::lock_for_review(db)?;
     let conn = crate::cli::store::open(db)?;
     crate::cli::store::check_root(&conn, db, root)?;
@@ -317,9 +317,9 @@ pub(in crate::cli) fn print(
             root.display()
         );
     }
-    let files = changes::discover(root, base).map_err(|e| anyhow::anyhow!("Error: {e}"))?;
     let requested = base;
-    let base = changes::resolve_base(root, requested)?;
+    let (files, base) =
+        changes::discover_with_base(root, requested).map_err(|e| anyhow::anyhow!("Error: {e}"))?;
     if requested == "HEAD~1" && base != requested {
         let note = if base != "HEAD" {
             "this repository has no commits yet; reviewing uncommitted and new files instead."
@@ -355,13 +355,8 @@ pub(in crate::cli) fn print(
 pub(super) fn run(conn: &Connection, root: &Path, args: &Value, hints: &Hints) -> Result<Value> {
     let max = positive(args, "max_results", 25, 200)?;
     let flow_cap = positive(args, "max_flows", 20, 200)?;
-    let base = args["base"].as_str().unwrap_or("HEAD~1");
-    let files = match changes::paths(root, args) {
-        Ok(f) => f,
-        Err(e) => return Ok(json!({"status":"error","error":e.to_string()})),
-    };
-    let base = match changes::resolve_base(root, base) {
-        Ok(b) => b,
+    let (files, base) = match changes::paths_with_base(root, args) {
+        Ok(pair) => pair,
         Err(e) => return Ok(json!({"status":"error","error":e.to_string()})),
     };
     if files.is_empty() {

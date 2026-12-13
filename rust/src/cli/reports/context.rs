@@ -138,16 +138,15 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value) -> Result<Value>
     )];
     let mut selected = Vec::new();
     let mut risk = "unknown";
-    let base = args["base"].as_str().unwrap_or("HEAD~1");
-    let files = if args["changed_files"]
+    let changes = if args["changed_files"]
         .as_array()
         .is_some_and(|v| !v.is_empty())
     {
-        changes::paths(root, args)
+        changes::paths_with_base(root, args)
     } else {
-        changes::discover(root, base)
+        changes::discover_with_base(root, args["base"].as_str().unwrap_or("HEAD~1"))
     };
-    match files.and_then(|files| Ok((files, changes::resolve_base(root, base)?))) {
+    match changes {
         Err(e) => summary.push(format!("Degraded: {e}")),
         Ok((files, base)) if !files.is_empty() => {
             if let Ok((report, _)) = super::detect::analysis(

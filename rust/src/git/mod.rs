@@ -64,6 +64,8 @@ fn command(
         stdout.read_to_end(&mut bytes).map(|_| bytes)
     });
     let start = Instant::now();
+    // Most revision probes finish in a few milliseconds. Back off for longer diffs.
+    let mut poll_ms = 1;
     loop {
         if let Some(exit) = child.try_wait()? {
             let bytes = read
@@ -78,7 +80,8 @@ fn command(
                 "could not determine the changes: {program} timed out after {seconds}s. Raise {knob}, or re-run when the repository is not busy."
             );
         }
-        std::thread::sleep(Duration::from_millis(5));
+        std::thread::sleep(Duration::from_millis(poll_ms));
+        poll_ms = (poll_ms + 1).min(5);
     }
 }
 pub enum Scope {
