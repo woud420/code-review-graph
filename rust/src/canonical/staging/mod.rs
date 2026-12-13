@@ -35,10 +35,18 @@ fn is_sql(path: &Path) -> bool {
 // Python indexes may have matching file hashes but lack these relationships.
 fn refresh_on_adoption(staging: &Connection, relative: &str, data: &[u8]) -> Result<bool> {
     if relative.ends_with(".java") {
-        return Ok(String::from_utf8_lossy(data).contains("record"));
+        if String::from_utf8_lossy(data).contains("record") {
+            return Ok(true);
+        }
+        return Ok(staging
+            .prepare_cached(
+                "SELECT EXISTS(SELECT 1 FROM symbols WHERE file=? AND name GLOB '*:S*')",
+            )?
+            .query_row([relative], |row| row.get(0))?);
     }
     let mut query = staging.prepare_cached(
         "SELECT json_type(facts,'$.typescript.constructor_modules') IS NOT NULL
+             OR json_type(facts,'$.syntax.rust_locals') IS NOT NULL
              OR (json_type(facts,'$.go.package') IS NOT NULL AND json_array_length(facts,'$.calls')>0)
          FROM files WHERE path=?",
     )?;

@@ -27,16 +27,18 @@ FILES = {
 }
 
 
-def check_queries(binary, repo, env):
-    expected = {
-        ("callees_of", "Serve"): ["pkg/helper.go::localHelper"],
-        ("callers_of", "pkg/helper.go::localHelper"): ["pkg/serve.go::Serve", "pkg/serve_test.go::TestServe"],
-        ("callers_of", "other/helper.go::localHelper"): [],
-        ("tests_for", "Mailer"): ["signup.test.ts::test:delivers@L2"],
-        ("callers_of", "Mailer"): ["signup.test.ts::test:delivers@L2", "signup.ts::signup"],
-        ("callees_of", "Point.Point"): ["validate"],
-        ("callees_of", "Point.sum"): ["add"],
-    }
+QUERIES = {
+    ("callees_of", "Serve"): ["pkg/helper.go::localHelper"],
+    ("callers_of", "pkg/helper.go::localHelper"): ["pkg/serve.go::Serve", "pkg/serve_test.go::TestServe"],
+    ("callers_of", "other/helper.go::localHelper"): [],
+    ("tests_for", "Mailer"): ["signup.test.ts::test:delivers@L2"],
+    ("callers_of", "Mailer"): ["signup.test.ts::test:delivers@L2", "signup.ts::signup"],
+    ("callees_of", "Point.Point"): ["validate"],
+    ("callees_of", "Point.sum"): ["add"],
+}
+
+
+def check_queries(binary, repo, env, expected):
     cases = [("query_graph_tool", dict(pattern=p, target=t)) for p, t in expected]
     for (_, _, wire), ((pattern, target), names) in zip(probe([binary], repo, env, cases), expected.items(), strict=True):
         args = [binary, "query", pattern, target, "--repo", str(repo)]
@@ -80,7 +82,7 @@ def check(directory, source, binary):
             assert expected == actual, (stage, group, (expected - actual).most_common(3),
                                         (actual - expected).most_common(3))
         if stage != "delete":
-            check_queries(binary, repo, env)
+            check_queries(binary, repo, env, QUERIES)
         summary = run([binary, "update"], env)
         assert "Incremental: 0 files updated" in summary, (stage, summary)
         assert current == read_graph(directory / "live/graph.db", repo)

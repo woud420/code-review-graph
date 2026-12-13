@@ -5,6 +5,15 @@ use anyhow::Result;
 use rusqlite::Connection;
 use std::fs;
 
+const LEGACY_FULL: [(&str, i64); 6] = [
+    ("6", 8),
+    ("12", 10),
+    ("14", 12),
+    ("16", 14),
+    ("18", 16),
+    ("20", 18),
+];
+
 #[test]
 fn native_index_versions_are_canonical_and_pack_specific() -> Result<()> {
     assert!(!needs_upgrade(&INDEX_VERSION.to_string())?);
@@ -77,9 +86,10 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         ("13", 11),
         ("15", 13),
         ("17", 15),
+        ("19", 17),
     ];
     if cfg!(crg_full_grammars) {
-        versions.extend([("6", 8), ("12", 10), ("14", 12), ("16", 14), ("18", 16)]);
+        versions.extend(LEGACY_FULL);
     }
     for (index_version, legacy_cache) in versions {
         let temp = tempfile::tempdir()?;
@@ -166,9 +176,7 @@ fn compact_build_preserves_a_legacy_full_index() -> Result<()> {
     let canonical = Connection::open(&db)?;
     let cache = db.with_extension("rust-cache");
     let private = Connection::open(&cache)?;
-    for (public_version, private_version) in
-        [("6", 8), ("12", 10), ("14", 12), ("16", 14), ("18", 16)]
-    {
+    for (public_version, private_version) in LEGACY_FULL {
         canonical.execute(
             "UPDATE metadata SET value=? WHERE key='rust_index_version'",
             [public_version],

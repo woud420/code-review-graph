@@ -48,6 +48,12 @@
 
 ### Fixed
 
+- Java overloads keep their identities across edits and reordering, including
+  compact record constructors. Calls in one-line declarations stay with their
+  enclosing overload.
+- Rust calls through local closures or function parameters no longer count as
+  calls or tests of an unrelated function with the same name. Run `update`
+  once to refresh an existing native index.
 - The native review context uses the upstream MCP defaults and truncation
   limits. Caller and test examples retain source order within each file.
   Existing native indexes pick up the fixes on their next successful write.
