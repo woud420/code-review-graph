@@ -56,8 +56,8 @@ impl Options {
             chain.push((dir.to_owned(), data));
             let Some(parent) = parent else { break };
             file = parent;
-            if file.extension().is_none() {
-                file.set_extension("json");
+            if !file.to_string_lossy().ends_with(".json") && !root.join(&file).is_file() {
+                file.add_extension("json");
             }
         }
         let mut options = Self::default();
@@ -195,10 +195,42 @@ fn probe(path: &Path, exists: &impl Fn(&str) -> bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use super::TsPaths;
     use crate::canonical::{index, postprocess::Level};
     use anyhow::Result;
     use rusqlite::Connection;
     use std::fs;
+
+    #[test]
+    fn extends_prefers_the_literal_file_then_appends_json_to_the_whole_stem() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir_all(root.join("apps/api"))?;
+        let shared = r#"{"compilerOptions":{"baseUrl":".","paths":{"@lib/*":["src/*"]}}}"#;
+        for name in ["tsconfig.base.json", "base", "missing.json.json"] {
+            fs::write(root.join(name), shared)?;
+        }
+        fs::write(root.join("base.json"), "{}")?;
+        let config = String::from("apps/api/tsconfig.json");
+        for (extends, expected) in [
+            ("../../tsconfig.base", Some("src/util.ts")),
+            ("../../tsconfig.base/", Some("src/util.ts")),
+            ("../../tsconfig.base.json", Some("src/util.ts")),
+            ("../../base", Some("src/util.ts")),
+            ("../../missing.json", None),
+        ] {
+            fs::write(
+                root.join(&config),
+                serde_json::json!({"extends": extends}).to_string(),
+            )?;
+            let paths = TsPaths::load(root, std::iter::once(&config));
+            let target = paths.resolve("apps/api/main.ts", "@lib/util", |file| {
+                file == "src/util.ts"
+            });
+            assert_eq!(target.as_deref(), expected, "{extends}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn edited_alias_refreshes_callers_even_when_their_source_is_unchanged() -> Result<()> {
