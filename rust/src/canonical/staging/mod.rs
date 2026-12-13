@@ -156,6 +156,11 @@ impl Manifest {
             {
                 crate::graph::discovery::order_unversioned(root, &mut affected)?;
             }
+            // Deletions count as updates but cannot occupy a parser worker.
+            result.parsed = if full { self.len() } else { affected.len() };
+            if !old.is_empty() {
+                affected.retain(|path| !old.contains_key(path));
+            }
             result.hcl = writer.materialize_affected(tx, &affected, &digests, full)?;
             if !full {
                 postprocess::flow_changes::remap(tx)?;
@@ -163,7 +168,6 @@ impl Manifest {
             for path in old.keys() {
                 tx.execute("DELETE FROM edges WHERE kind='IMPORTS_FROM' AND target_qualified=? AND json_extract(extra,'$.robot_setting')='resource'", [path])?;
             }
-            result.parsed = if full { self.len() } else { affected.len() };
         }
         if !full {
             for (output, sql) in [

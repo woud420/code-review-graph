@@ -504,9 +504,7 @@ pub fn dispatch() -> Result<()> {
                 }
                 if report.full {
                     let total = report.files_parsed;
-                    let interval = if total < 8
-                        || std::env::var("CRG_PARSE_EXECUTOR").as_deref() == Ok("serial")
-                    {
+                    let interval = if code_review_graph_rs::config::serial_parse(total) {
                         50
                     } else {
                         200

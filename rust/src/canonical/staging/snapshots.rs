@@ -34,17 +34,23 @@ impl Snapshot<'_> {
 }
 
 // Bound concurrent syntax trees across all repositories watched by a single process.
-const WORKERS: usize = 4;
-static PARSERS: LazyLock<Option<ThreadPool>> = LazyLock::new(|| {
-    let count = std::thread::available_parallelism()
-        .ok()?
-        .get()
-        .min(WORKERS);
-    if count == 1 {
-        return None;
+fn parsers(files: usize) -> Result<Option<&'static ThreadPool>> {
+    static COUNT: LazyLock<i64> = LazyLock::new(|| {
+        let available = std::thread::available_parallelism().map_or(4, usize::from);
+        crate::config::env_int("CRG_PARSE_WORKERS", available.min(8) as i64)
+    });
+    static PARSERS: LazyLock<Option<ThreadPool>> = LazyLock::new(|| {
+        ThreadPoolBuilder::new()
+            .num_threads(*COUNT as usize)
+            .build()
+            .ok()
+    });
+    if *COUNT == 1 || crate::config::serial_parse(files) {
+        return Ok(None);
     }
-    ThreadPoolBuilder::new().num_threads(count).build().ok()
-});
+    ensure!(*COUNT > 0, "max_workers must be greater than 0");
+    Ok(PARSERS.as_ref())
+}
 
 pub(super) fn visit(
     staging: &Connection,
@@ -55,11 +61,7 @@ pub(super) fn visit(
 ) -> Result<()> {
     // Only source preparation can run in parallel. Keep SQLite on the caller
     // thread and consume results in manifest order to preserve IDs and errors.
-    let pool = if affected.len() > 1 {
-        PARSERS.as_ref()
-    } else {
-        None
-    };
+    let pool = parsers(affected.len())?;
     let batch_size = pool.map_or(1, |pool| pool.current_num_threads() * 2);
     for batch in affected.chunks(batch_size) {
         let mut files = Vec::with_capacity(batch.len());
@@ -94,6 +96,21 @@ pub(super) fn visit(
         }
         // Earlier parse and write errors take precedence over a later failed read.
         loaded?;
+    }
+    Ok(())
+}
+
+#[test]
+fn parser_pool_limits() -> Result<()> {
+    assert!(parsers(7)?.is_none());
+    let pool = parsers(8)?;
+    if crate::config::serial_parse(8) {
+        assert!(pool.is_none());
+    } else if let Some(expected) = std::env::var("CRG_PARSE_WORKERS")
+        .ok()
+        .and_then(|n| n.trim().parse::<usize>().ok())
+    {
+        assert_eq!(pool.map_or(1, ThreadPool::current_num_threads), expected);
     }
     Ok(())
 }

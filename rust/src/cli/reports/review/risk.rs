@@ -170,18 +170,10 @@ pub(in crate::cli::reports) fn caller_route(
     let mut seen = HashSet::from([start.clone()]);
     let mut frontier = vec![(start, String::new())];
     static LIMITS: std::sync::LazyLock<(i64, i64)> = std::sync::LazyLock::new(|| {
-        fn setting(name: &str, fallback: i64) -> i64 {
-            let Ok(value) = std::env::var(name) else {
-                return fallback;
-            };
-            value.trim().parse().unwrap_or_else(|_| {
-                eprintln!("WARNING: Ignoring invalid {name}='{}' (not a number); using the default {fallback}.", value.escape_default());
-                fallback
-            })
-        }
+        use code_review_graph_rs::config::env_int;
         (
-            setting("CRG_CALLER_TEST_ROUTE_DEPTH", 2),
-            setting("CRG_CALLER_TEST_ROUTE_MAX_CALLERS", 500),
+            env_int("CRG_CALLER_TEST_ROUTE_DEPTH", 2),
+            env_int("CRG_CALLER_TEST_ROUTE_MAX_CALLERS", 500),
         )
     });
     let (depth_limit, cap) = *LIMITS;
