@@ -14,8 +14,8 @@ pub(in crate::cli::reports) struct Radius {
 fn config(name: &str, default: f64) -> f64 {
     std::env::var(name)
         .ok()
-        .and_then(|n| n.parse::<f64>().ok())
-        .filter(|x| (0.0..=1.0).contains(x))
+        .and_then(|n| n.trim().parse::<f64>().ok())
+        .filter(|x| *x > 0.0 && *x < 1.0)
         .unwrap_or(default)
 }
 
@@ -142,9 +142,6 @@ fn resolve_paths(
 fn seed(conn: &Connection, resolved: &[String]) -> Result<()> {
     conn.execute_batch("CREATE TEMP TABLE _impact_seeds(qn TEXT PRIMARY KEY);
         CREATE TEMP TABLE _impact_best(node_qn TEXT PRIMARY KEY,score REAL);
-        CREATE TEMP TABLE _impact_frontier(node_qn TEXT PRIMARY KEY,score REAL);
-        CREATE TEMP TABLE _impact_next(node_qn TEXT PRIMARY KEY,score REAL);
-        CREATE TEMP TABLE _impact_frontier_dirs(dir TEXT PRIMARY KEY,score REAL);
         CREATE TEMP TABLE _impact_policies(kind TEXT PRIMARY KEY,weight REAL,direction TEXT);
         INSERT INTO _impact_policies VALUES('CALLS',1,'incoming'),('INHERITS',0.9,'incoming'),('OVERRIDES',0.9,'incoming'),('IMPLEMENTS',0.9,'incoming'),('TESTED_BY',0.7,'outgoing'),('REFERENCES',0.6,'incoming'),('DEPENDS_ON',0.6,'incoming'),('IMPORTS_FROM',0.5,'incoming'),('CONTAINS',0.3,'none');")?;
     let json_files = serde_json::to_string(resolved)?;
@@ -168,7 +165,7 @@ fn seed(conn: &Connection, resolved: &[String]) -> Result<()> {
             }
         }
     }
-    conn.execute_batch("INSERT INTO _impact_best SELECT qn,1.0 FROM _impact_seeds; INSERT INTO _impact_frontier SELECT * FROM _impact_best;")?;
+    conn.execute_batch("INSERT INTO _impact_best SELECT qn,1.0 FROM _impact_seeds;")?;
     Ok(())
 }
 
@@ -176,6 +173,17 @@ fn expand(conn: &Connection, depth: usize, direct: bool) -> Result<()> {
     if depth == 0 {
         return Ok(());
     }
+    let decay = config("CRG_IMPACT_DEPTH_DECAY", 0.6);
+    let floor = config("CRG_IMPACT_SCORE_FLOOR", 0.05);
+    if std::env::var("CRG_BFS_ENGINE").as_deref() == Ok("networkx") {
+        return memory::expand(conn, depth, direct, decay, floor);
+    }
+    conn.execute_batch(
+        "CREATE TEMP TABLE _impact_frontier(node_qn TEXT PRIMARY KEY,score REAL);
+         CREATE TEMP TABLE _impact_next(node_qn TEXT PRIMARY KEY,score REAL);
+         CREATE TEMP TABLE _impact_frontier_dirs(dir TEXT PRIMARY KEY,score REAL);
+         INSERT INTO _impact_frontier SELECT * FROM _impact_best;",
+    )?;
     let mut frontier = conn.prepare(
         "SELECT n.file_path,f.score FROM _impact_frontier f
          JOIN nodes n ON n.qualified_name=f.node_qn AND n.kind='File'",
@@ -185,8 +193,6 @@ fn expand(conn: &Connection, depth: usize, direct: bool) -> Result<()> {
          ON CONFLICT(dir) DO UPDATE SET score=max(score,excluded.score)",
     )?;
     let mut step = conn.prepare(include_str!("../impact_step.sql"))?;
-    let decay = config("CRG_IMPACT_DEPTH_DECAY", 0.6);
-    let floor = config("CRG_IMPACT_SCORE_FLOOR", 0.05);
     for _ in 0..depth {
         conn.execute_batch("DELETE FROM _impact_next; DELETE FROM _impact_frontier_dirs;")?;
         let mut rows = frontier.query([])?;

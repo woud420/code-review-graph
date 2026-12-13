@@ -1,3 +1,4 @@
+mod memory;
 pub(super) mod traversal;
 use super::*;
 use std::collections::{HashMap, HashSet};
