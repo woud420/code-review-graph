@@ -45,8 +45,10 @@ fn refresh_on_adoption(staging: &Connection, relative: &str, data: &[u8]) -> Res
             return Ok(staging
                 .prepare_cached(
                     "SELECT json_array_length(facts,'$.python.receivers') > 0
+                 OR json_array_length(facts,'$.python.members') > 0
                  OR EXISTS(SELECT 1 FROM json_each(facts,'$.python.definitions')
-                           WHERE json_extract(value,'$.module_level') = 0)
+                           WHERE json_extract(value,'$.module_level') = 0
+                             AND json_extract(value,'$.parent') IS NULL)
                  FROM files WHERE path=?",
                 )?
                 .query_row([relative], |r| r.get(0))?);

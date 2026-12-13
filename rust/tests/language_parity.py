@@ -15,6 +15,13 @@ from proposal_reference import proposal_reference
 from language_reference import language_reference
 
 
+def index(executable, command, root, directory, post, env):
+    args = [*executable, command, "--repo", str(root), "-q"]
+    if post == "none":
+        args.append("--skip-postprocess")
+    subprocess.run(args, env=dict(env, CRG_DATA_DIR=str(directory)), cwd=root, check=True, timeout=120)
+
+
 def compare(language_name, corpus, assertions, change, proof_checks, *, proposal=None):
     p = argparse.ArgumentParser(
         description=f"Compare the pinned {language_name} corpus against both native CLIs"
@@ -32,6 +39,7 @@ def compare(language_name, corpus, assertions, change, proof_checks, *, proposal
         temp = Path(tmp).resolve()
         root = temp / "repo"
         new_repo(root, files)
+        merged = source
         if proposal is not None:
             source = proposal_reference(source, temp, proposal)
         if language_name in ("csharp", "java"):
@@ -55,42 +63,28 @@ def compare(language_name, corpus, assertions, change, proof_checks, *, proposal
                     ("rust", [native]),
                 ):
                     directory = temp / (language + "-" + post)
-                    opts = dict(env, CRG_DATA_DIR=str(directory))
-                    if language == "python":
-                        opts["PYTHONPATH"] = str(source)
-                    subprocess.run(
-                        [
-                            *executable,
-                            command,
-                            "--repo",
-                            str(root),
-                            "-q",
-                            *(["--skip-postprocess"] if post == "none" else []),
-                        ],
-                        env=opts,
-                        cwd=root,
-                        check=True,
-                        timeout=120,
-                    )
+                    opts = dict(env, PYTHONPATH=str(source)) if language == "python" else env
+                    index(executable, command, root, directory, post, opts)
                     if command == "build" and post == "none":
                         assertions(directory / "graph.db", root)
                     graphs.append(read_graph(directory / "graph.db", root))
                     adoption = temp / ("adopted-" + post)
                     if language == "python" and command == "build":
-                        adoption.mkdir()
-                        with sqlite3.connect(directory / "graph.db") as saved, sqlite3.connect(adoption / "graph.db") as clone:
-                            saved.backup(clone)
-                    if language == "rust" and command == "update":
-                        subprocess.run(
-                            [native, "update", "--repo", str(root), "-q", *(["--skip-postprocess"] if post == "none" else [])],
-                            env=dict(env, CRG_DATA_DIR=str(adoption)), cwd=root, check=True, timeout=120,
-                        )
+                        if source != merged:
+                            # The migration must supply facts absent from the released parser.
+                            index(executable, "build", root, adoption, post, dict(env, PYTHONPATH=str(merged)))
+                        else:
+                            adoption.mkdir()
+                            with sqlite3.connect(directory / "graph.db") as saved, sqlite3.connect(adoption / "graph.db") as clone:
+                                saved.backup(clone)
+                    if language == "rust" and (command == "update" or source != merged):
+                        index([native], "update", root, adoption, post, env)
                         adopted = read_graph(adoption / "graph.db", root)
                         for group, expected in graphs[0].items():
                             if expected != adopted[group]:
-                                failures.append(f"adopt/{post}/{group}")
-                                print(f"adopt/{post}/{group}: missing {(expected-adopted[group]).most_common(2)}, extra {(adopted[group]-expected).most_common(2)}")
-                        print(f"adopt/{post}: {sum(adopted[k] == v for k,v in graphs[0].items())}/{len(adopted)} matched on a Python database")
+                                failures.append(f"adopt/{command}/{post}/{group}")
+                                print(f"adopt/{command}/{post}/{group}: missing {(expected-adopted[group]).most_common(2)}, extra {(adopted[group]-expected).most_common(2)}")
+                        print(f"adopt/{command}/{post}: {sum(adopted[k] == v for k,v in graphs[0].items())}/{len(adopted)} matched on a Python database")
                 for group, expected in graphs[0].items():
                     actual = graphs[1][group]
                     missing, extra = expected - actual, actual - expected
