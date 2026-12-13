@@ -40,7 +40,7 @@ pub(super) fn nodes_only(
     cap: usize,
     direct: bool,
 ) -> Result<Radius> {
-    let (resolved, unmatched) = resolve_paths(conn, root, inputs)?;
+    let (resolved, unmatched) = paths::resolve(conn, root, inputs)?;
     seed(conn, &resolved)?;
     expand(conn, depth, direct)?;
     let changed = conn
@@ -48,9 +48,6 @@ pub(super) fn nodes_only(
         .query_map([], node)?
         .collect::<rusqlite::Result<_>>()?;
     let query = "FROM _impact_best b JOIN nodes n ON n.qualified_name=b.node_qn WHERE b.node_qn NOT IN(SELECT qn FROM _impact_seeds) AND n.extra NOT LIKE '%\"verilog_kind\"%'";
-    let total = conn.query_row(&format!("SELECT count(*) {query}"), [], |r| {
-        r.get::<_, i64>(0)
-    })? as usize;
     let impacted = conn
         .prepare(&format!(
             "SELECT n.*,b.score AS impact_score {query} ORDER BY score DESC, b.node_qn LIMIT ?"
@@ -66,6 +63,13 @@ pub(super) fn nodes_only(
             Ok(n)
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
+    let total = if impacted.len() < cap {
+        impacted.len()
+    } else {
+        conn.query_row(&format!("SELECT count(*) {query}"), [], |r| {
+            r.get::<_, i64>(0)
+        })? as usize
+    };
     let mut seen = HashSet::new();
     let impacted_files = impacted
         .iter()
@@ -95,50 +99,6 @@ pub(super) fn nodes_only(
     })
 }
 
-fn resolve_paths(
-    conn: &Connection,
-    root: &Path,
-    inputs: &[String],
-) -> Result<(Vec<String>, Vec<String>)> {
-    if inputs.is_empty() {
-        return Ok((Vec::new(), Vec::new()));
-    }
-    let mut resolved = Vec::new();
-    let mut unmatched = Vec::new();
-    let mut seen = HashSet::new();
-    conn.execute_batch(
-        "CREATE TEMP TABLE _impact_paths AS
-         SELECT file_path, lower(file_path) AS folded FROM (SELECT DISTINCT file_path FROM nodes)",
-    )?;
-    let mut files = conn.prepare(
-        "SELECT file_path FROM _impact_paths
-         WHERE substr(folded, -length(?1))=lower(?1) ORDER BY file_path",
-    )?;
-    for f in inputs {
-        let raw = f.replace('\\', "/");
-        let path = Path::new(&raw);
-        let alternate = if path.is_absolute() {
-            path.strip_prefix(root).unwrap_or(path).to_path_buf()
-        } else {
-            root.join(path)
-        };
-        let mut found = false;
-        for cand in [raw, alternate.to_string_lossy().into_owned()] {
-            for p in files.query_map([cand], |r| r.get::<_, String>(0))? {
-                let p = p?;
-                found = true;
-                if seen.insert(p.clone()) {
-                    resolved.push(p);
-                }
-            }
-        }
-        if !found && !unmatched.contains(f) {
-            unmatched.push(clean(f).replace('\n', " "));
-        }
-    }
-    Ok((resolved, unmatched))
-}
-
 fn seed(conn: &Connection, resolved: &[String]) -> Result<()> {
     conn.execute_batch("CREATE TEMP TABLE _impact_seeds(qn TEXT PRIMARY KEY);
         CREATE TEMP TABLE _impact_best(node_qn TEXT PRIMARY KEY,score REAL);
@@ -146,7 +106,15 @@ fn seed(conn: &Connection, resolved: &[String]) -> Result<()> {
         INSERT INTO _impact_policies VALUES('CALLS',1,'incoming'),('INHERITS',0.9,'incoming'),('OVERRIDES',0.9,'incoming'),('IMPLEMENTS',0.9,'incoming'),('TESTED_BY',0.7,'outgoing'),('REFERENCES',0.6,'incoming'),('DEPENDS_ON',0.6,'incoming'),('IMPORTS_FROM',0.5,'incoming'),('CONTAINS',0.3,'none');")?;
     let json_files = serde_json::to_string(resolved)?;
     conn.execute("INSERT INTO _impact_seeds SELECT qualified_name FROM nodes WHERE file_path IN(SELECT value FROM json_each(?1))",[&json_files])?;
-    conn.execute("INSERT OR IGNORE INTO _impact_seeds SELECT j.value FROM nodes n,json_each(n.extra,'$.csharp_namespaces') j WHERE n.kind='File' AND n.language='csharp' AND j.type='text' AND n.file_path IN(SELECT value FROM json_each(?1))",[&json_files])?;
+    // Start at the bounded seed set so SQLite does not scan every File in the graph.
+    conn.execute(
+        "INSERT OR IGNORE INTO _impact_seeds
+         SELECT j.value FROM _impact_seeds s
+         CROSS JOIN nodes n ON n.qualified_name=s.qn
+         CROSS JOIN json_each(n.extra,'$.csharp_namespaces') j
+         WHERE n.kind='File' AND n.language='csharp' AND j.type='text'",
+        [],
+    )?;
     let mut seed_tree = conn.prepare(
         "INSERT OR IGNORE INTO _impact_seeds SELECT ?1 WHERE EXISTS(
              SELECT 1 FROM edges WHERE kind='IMPORTS_FROM' AND target_qualified=?1
@@ -186,7 +154,7 @@ fn expand(conn: &Connection, depth: usize, direct: bool) -> Result<()> {
     )?;
     let mut frontier = conn.prepare(
         "SELECT n.file_path,f.score FROM _impact_frontier f
-         JOIN nodes n ON n.qualified_name=f.node_qn AND n.kind='File'",
+         CROSS JOIN nodes n ON n.qualified_name=f.node_qn AND n.kind='File'",
     )?;
     let mut directory = conn.prepare(
         "INSERT INTO _impact_frontier_dirs VALUES(?1,?2)
@@ -203,11 +171,7 @@ fn expand(conn: &Connection, depth: usize, direct: bool) -> Result<()> {
                 directory.execute(params![p, score])?;
             }
         }
-        step.execute(params![decay, direct, floor])?;
-        conn.execute("DELETE FROM _impact_next WHERE score<=coalesce((SELECT score FROM _impact_best WHERE _impact_best.node_qn=_impact_next.node_qn),0)",[])?;
-        if !conn.query_row("SELECT EXISTS(SELECT 1 FROM _impact_next)", [], |r| {
-            r.get::<_, bool>(0)
-        })? {
+        if step.execute(params![decay, direct, floor])? == 0 {
             break;
         }
         conn.execute_batch("INSERT OR REPLACE INTO _impact_best SELECT * FROM _impact_next;DELETE FROM _impact_frontier;INSERT INTO _impact_frontier SELECT * FROM _impact_next;")?;
@@ -279,27 +243,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn path_suffixes_preserve_literal_characters_and_first_match_order() -> Result<()> {
+    fn namespace_seeds_are_confined_to_selected_files() -> Result<()> {
         let db = Connection::open_in_memory()?;
+        db.execute_batch(include_str!("../../../canonical/schema.sql"))?;
         db.execute_batch(
-            "CREATE TABLE nodes(file_path TEXT);
-             INSERT INTO nodes VALUES ('/repo/sub/F_%.py'),('/a/sub/f_%.PY'),
-                ('/a/sub/f_%.PY'),('/repo/sub/foo.py'),('/repo/other.py');",
+            r#"INSERT INTO nodes(kind,name,qualified_name,file_path,language,extra,updated_at) VALUES
+             ('File','a','a','/r/a.cs','csharp','{"csharp_namespaces":["A","A",4]}',0),
+             ('File','b','b','/r/b.cs','csharp','{"csharp_namespaces":["B"]}',0),
+             ('Class','C','C','/r/a.cs','csharp','{"csharp_namespaces":["C.Nested"]}',0);"#,
         )?;
-        let inputs = [
-            "/repo/sub/F_%.py",
-            "sub\\f_%.py",
-            "other.py",
-            "missing",
-            "missing",
-        ]
-        .map(str::to_owned);
-        let (resolved, unmatched) = resolve_paths(&db, Path::new("/repo"), &inputs)?;
-        assert_eq!(
-            resolved,
-            ["/repo/sub/F_%.py", "/a/sub/f_%.PY", "/repo/other.py"]
-        );
-        assert_eq!(unmatched, ["missing"]);
+        seed(&db, &["/r/a.cs".to_owned()])?;
+        let seeds = db
+            .prepare("SELECT qn FROM _impact_seeds ORDER BY qn")?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(seeds, ["A", "C", "a"]);
         Ok(())
     }
 

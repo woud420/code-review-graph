@@ -13,12 +13,11 @@ mod source;
 mod staging;
 mod yaml;
 
-use crate::git::Vcs;
+use crate::git::{Vcs, revision};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::Path;
-use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -190,20 +189,6 @@ fn file_hashes(db: &Connection) -> Result<BTreeMap<String, String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .output()
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-        .filter(|s| !s.is_empty())
-}
-
 pub fn index(
     root: &Path,
     path: &Path,
@@ -322,18 +307,9 @@ pub fn index_sources(
         || previous_state.as_deref() == Some("in-progress")
         || (requested.is_none()
             && has_git
-            && !stored.as_ref().is_some_and(|sha| {
-                git(
-                    &root,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        "--end-of-options",
-                        &format!("{sha}^{{commit}}"),
-                    ],
-                )
-                .is_some()
-            }));
+            && !stored
+                .as_ref()
+                .is_some_and(|sha| revision::exists(&root, sha)));
     let authoritative = has_git && stored.is_some() && base == stored;
     let explicit = if let Some(base) = requested
         .or(svn.then_some("HEAD~1"))
@@ -506,10 +482,10 @@ pub fn index_sources(
                     freshness_advanced = true;
                 }
             }
-        } else if has_git && let Some(head) = git(&root, &["rev-parse", "--verify", "HEAD"]) {
+        } else if has_git && let Some((head, branch)) = revision::current(&root) {
             set_metadata(&tx, "git_head_sha", &head)?;
             freshness_advanced = true;
-            if let Some(branch) = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]) {
+            if let Some(branch) = branch {
                 set_metadata(&tx, "git_branch", &branch)?;
             }
         }

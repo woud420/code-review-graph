@@ -26,3 +26,6 @@ FROM (
 ) candidates
 WHERE score > ?3
 GROUP BY node_qn
+HAVING MAX(score) > COALESCE(
+    (SELECT b.score FROM _impact_best b WHERE b.node_qn = candidates.node_qn), 0
+)

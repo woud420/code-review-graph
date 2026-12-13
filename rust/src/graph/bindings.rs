@@ -10,6 +10,10 @@ enum Binding {
     Exported,
 }
 
+pub(super) fn head(name: &str) -> &str {
+    name.split_once('.').map_or(name, |(head, _)| head)
+}
+
 fn member_name(binding: &str, suffix: &str) -> Option<String> {
     match (binding, suffix) {
         ("*", "") => None,
@@ -85,6 +89,14 @@ impl Resolver {
     }
 
     pub(super) fn resolve_binding(&self, origin: &str, name: &str, line: usize) -> Option<Target> {
+        let module = &self.modules[origin];
+        if let Some(count) = module.symbol_counts.get(name) {
+            return (*count == 1).then(|| (origin.to_owned(), name.to_owned()));
+        }
+        // A matching import must share the first component, including scoped aliases.
+        if !module.import_heads.contains(head(name)) {
+            return None;
+        }
         self.resolve_from(Binding::Local, origin, name, line)
     }
 

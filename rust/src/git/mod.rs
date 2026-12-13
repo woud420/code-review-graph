@@ -1,6 +1,7 @@
 mod discovery;
 pub use discovery::{Vcs, enclosing_home, project_root};
 pub(crate) mod installed;
+pub(crate) mod revision;
 pub mod svn;
 use anyhow::{Context, Result, bail};
 use std::{

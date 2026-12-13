@@ -16,7 +16,7 @@ from public_parity import FILES, pinned_reference
 
 GIT = r"""#!/bin/sh
 case "$*" in
-*"rev-parse --abbrev-ref HEAD")
+*"rev-parse --abbrev-ref HEAD"|*"rev-parse HEAD --abbrev-ref HEAD")
     sleep 1.2
     touch "$DELAY/branch"
     ;;

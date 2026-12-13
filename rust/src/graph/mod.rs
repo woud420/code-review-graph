@@ -406,6 +406,7 @@ type Target = (String, String);
 struct Module {
     facts: ParsedFile,
     symbol_counts: HashMap<String, usize>,
+    import_heads: HashSet<String>,
 }
 
 impl Module {
@@ -414,9 +415,16 @@ impl Module {
         for symbol in &facts.symbols {
             *symbol_counts.entry(symbol.name.clone()).or_default() += 1;
         }
+        let import_heads = facts
+            .imports
+            .iter()
+            .chain(facts.python.scoped_imports.iter().map(|i| &i.binding))
+            .map(|i| bindings::head(&i.local).to_owned())
+            .collect();
         Self {
             facts,
             symbol_counts,
+            import_heads,
         }
     }
 }
@@ -431,7 +439,9 @@ struct Resolver {
 
 impl Resolver {
     fn resolve(&self, file: &str, caller: &str, name: &str, line: usize) -> Option<Target> {
-        let sql = &self.modules[file].facts.sql;
+        let module = &self.modules[file];
+        let facts = &module.facts;
+        let sql = &facts.sql;
         if !sql.declarations.is_empty() {
             let method = name.rsplit('.').next()?;
             let mut candidates = sql.declarations.iter().filter(|(_, d)| d.name == method);
@@ -446,7 +456,7 @@ impl Resolver {
         {
             return self.resolve_binding(file, &format!("{class}.{method}"), line);
         }
-        if let Some(site) = self.modules[file].facts.syntax.site(caller, name, line) {
+        if let Some(site) = facts.syntax.site(caller, name, line) {
             if crate::parser::has_extension(file, "java")
                 && let Some(target) = self.java_constructor(file, site)
             {
@@ -464,7 +474,6 @@ impl Resolver {
                 .map(|target| (file.into(), target.clone()));
         }
         if crate::parser::has_extension(file, "rs") && !name.contains(['.', ':']) {
-            let facts = &self.modules[file].facts;
             if facts.syntax.rust_module_items.contains(name) {
                 return self.resolve_binding(file, name, line);
             }
@@ -479,11 +488,11 @@ impl Resolver {
                 })
                 .map(|s| (file.to_owned(), s.name.clone()));
         }
-        if let Some(site) = self.modules[file].facts.cfamily.site(caller, name, line) {
+        if let Some(site) = facts.cfamily.site(caller, name, line) {
             return site.target.as_ref().map(|n| (file.into(), n.clone()));
         }
         if let Some((class, method)) = name.rsplit_once('.')
-            && !self.modules[file].facts.typescript.bases.is_empty()
+            && !facts.typescript.bases.is_empty()
         {
             let mut stack = vec![(file.to_owned(), class.to_owned())];
             let mut seen = HashSet::new();
@@ -504,12 +513,12 @@ impl Resolver {
                 }
             }
         }
-        if !self.modules[file].facts.bash_imports.is_empty() {
+        if !facts.bash_imports.is_empty() {
             if let Some(local) = self.resolve_binding(file, name, line) {
                 return Some(local);
             }
             let mut found = BTreeSet::new();
-            for (_, path) in &self.modules[file].facts.bash_imports {
+            for (_, path) in &facts.bash_imports {
                 let Some(path) = crate::parser::bash::sourced_file(file, path) else {
                     continue;
                 };
@@ -530,14 +539,13 @@ impl Resolver {
         let mut scope = caller;
         loop {
             let qualified = format!("{scope}.{name}");
-            if let Some(count) = self.modules[file].symbol_counts.get(&qualified) {
+            if let Some(count) = module.symbol_counts.get(&qualified) {
                 return (*count == 1).then(|| (file.to_owned(), qualified));
             }
             let Some((parent, _)) = scope.rsplit_once('.') else {
                 break;
             };
-            if self.modules[file]
-                .facts
+            if facts
                 .symbols
                 .iter()
                 .any(|s| s.name == parent && s.kind == "Class")

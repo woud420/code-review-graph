@@ -1,5 +1,5 @@
 use super::*;
-use code_review_graph_rs::git::Vcs;
+mod untracked;
 
 fn fit(s: &str, cap: usize) -> String {
     let safe = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -27,64 +27,6 @@ fn message(prefix: &str, target: &str, suffix: &str) -> String {
     format!("{prefix}{}{suffix}", fit(shortened, cap))
 }
 
-fn untracked(conn: &Connection, root: &Path) -> Result<Option<usize>> {
-    if Vcs::detect(root) != Vcs::Git {
-        return Ok(None);
-    }
-    let output = std::process::Command::new("git")
-        .current_dir(root)
-        .args([
-            "ls-files",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            ".",
-        ])
-        .output()?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    if output.stdout.is_empty() {
-        return Ok(Some(0));
-    }
-    let files = conn
-        .prepare("SELECT file_path FROM nodes WHERE kind='File'")?
-        .query_map([], |r| r.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let indexed: HashSet<_> = files.iter().map(|s| root.join(s)).collect();
-    let extensions: HashSet<_> = indexed.iter().filter_map(|s| s.extension()).collect();
-    let mut ignore = ignore::gitignore::GitignoreBuilder::new(root);
-    ignore.add(root.join(".code-review-graphignore"));
-    let ignore = ignore.build()?;
-    let raw = String::from_utf8_lossy(&output.stdout);
-    let count = raw
-        .split('\0')
-        .filter(|s| !s.is_empty())
-        .map(Path::new)
-        .filter(|s| {
-            s.extension().is_some_and(|e| extensions.contains(e))
-                && !indexed.contains(&root.join(s))
-                && !ignore.matched_path_or_any_parents(s, false).is_ignore()
-                && !s.iter().any(|n| {
-                    [
-                        "node_modules",
-                        "target",
-                        "dist",
-                        "build",
-                        ".code-review-graph",
-                        ".venv",
-                        "vendor",
-                        "__pycache__",
-                    ]
-                    .iter()
-                    .any(|known| n == *known)
-                })
-        })
-        .count();
-    Ok(Some(count))
-}
-
 pub(crate) fn empty(
     conn: &Connection,
     root: &Path,
@@ -100,6 +42,8 @@ pub(crate) fn empty(
         return Ok("graph is empty: nothing is indexed, so this 0 says nothing about the code; run `code-review-graph build`".into());
     }
     let built = store::metadata(conn, "git_head_sha")?.unwrap_or_default();
+    // Overlap the working-tree scan with the independent HEAD check.
+    let scan = untracked::Scan::start(root);
     let live = if built.is_empty() {
         String::new()
     } else {
@@ -146,7 +90,7 @@ pub(crate) fn empty(
         }
     }
     if check_untracked {
-        match untracked(conn, root).unwrap_or(None) {
+        match scan.count(conn, root) {
             Some(n) if n > 0 => {
                 return Ok(message(
                     "",

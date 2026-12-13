@@ -10,7 +10,11 @@ pub fn json_text(value: &Value, pretty: bool) -> String {
         serde_json::to_string(value)
     }
     .expect("JSON value");
-    ascii(&raw, !pretty)
+    if pretty && raw.is_ascii() && !raw.as_bytes().contains(&0x7f) {
+        raw
+    } else {
+        ascii(&raw, !pretty)
+    }
 }
 
 pub(in crate::cli) fn ascii(raw: &str, space_after_separators: bool) -> String {
@@ -49,5 +53,14 @@ pub fn dict_repr(map: &serde_json::Map<String, Value>) -> String {
         )
     } else {
         raw
+    }
+}
+
+#[test]
+fn pretty_output_preserves_escape_rules() {
+    for text in ["quote \" and slash \\", "\u{7f}", "é🌊"] {
+        let value = serde_json::json!({"name": text, "rows": [1, 2]});
+        let raw = serde_json::to_string_pretty(&value).unwrap();
+        assert_eq!(json_text(&value, true), ascii(&raw, false));
     }
 }

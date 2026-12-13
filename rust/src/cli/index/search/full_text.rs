@@ -11,11 +11,13 @@ fn expressions(query: &str) -> Vec<String> {
     let mut terms = Vec::new();
     let mut loose = Vec::new();
     let mut cursor = 0;
-    for matched in PHRASE.captures_iter(query) {
-        let whole = matched.get(0).unwrap();
-        loose.extend(query[cursor..whole.start()].split_whitespace());
-        terms.push((true, matched.get(1).unwrap().as_str()));
-        cursor = whole.end();
+    if query.contains('"') {
+        for matched in PHRASE.captures_iter(query) {
+            let whole = matched.get(0).unwrap();
+            loose.extend(query[cursor..whole.start()].split_whitespace());
+            terms.push((true, matched.get(1).unwrap().as_str()));
+            cursor = whole.end();
+        }
     }
     loose.extend(query[cursor..].split_whitespace());
     terms.extend(loose.into_iter().map(|term| (false, term)));

@@ -1,4 +1,5 @@
 mod memory;
+mod paths;
 pub(super) mod traversal;
 use super::*;
 use std::collections::{HashMap, HashSet};
@@ -207,14 +208,41 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value) -> Result<Value>
             "\n  - Also truncated: {edge_omitted} edges, {changed_omitted} changed nodes, {file_omitted} impacted files omitted"
         );
     }
+    let warning = r
+        .impacted
+        .is_empty()
+        .then(|| confidence(conn, root, &paths, &r))
+        .transpose()?;
     let unmatched = r.unmatched.iter().take(unmatched_limit).collect::<Vec<_>>();
     let mut out = if detail == "minimal" {
         json!({"status":"ok","summary":summary,"risk":risk,"unmatched_files":unmatched,"unmatched_files_total":r.unmatched.len(),"unmatched_files_truncated":unmatched_cut,"impacted_file_count":r.files.len(),"key_entities":r.impacted.iter().take(node_cap.min(5)).map(|n|text(n,"name")).collect::<Vec<_>>(),"truncated":truncated,"nodes_omitted":node_omitted,"unresolved_call_sites":r.unresolved})
     } else {
-        json!({"status":"ok","risk":risk,"unmatched_files":unmatched,"unmatched_files_total":r.unmatched.len(),"unmatched_files_truncated":unmatched_cut,"summary":summary,"changed_files":paths,"changed_nodes":&r.changed[..changed_count.min(node_cap)],"changed_nodes_omitted":changed_omitted,"impacted_nodes":&r.impacted[..r.impacted.len().min(node_cap)],"impacted_files":&r.files[..r.files.len().min(file_limit)],"impacted_files_omitted":file_omitted,"edges":&r.edges[..r.edges.len().min(edge_cap)],"edges_omitted":edge_omitted,"truncated":truncated,"total_impacted":r.total,"nodes_omitted":node_omitted,"resolution":resolution,"unresolved_call_sites":r.unresolved})
+        let mut report = json!({
+            "status": "ok", "risk": risk, "unmatched_files": unmatched,
+            "unmatched_files_total": r.unmatched.len(), "unmatched_files_truncated": unmatched_cut,
+            "summary": summary, "changed_files": paths
+        });
+        // Move the selected nodes and edges into the report to avoid serializing them twice.
+        r.changed.truncate(node_cap);
+        r.impacted.truncate(node_cap);
+        r.files.truncate(file_limit);
+        r.edges.truncate(edge_cap);
+        report["changed_nodes"] = Value::Array(r.changed);
+        report["changed_nodes_omitted"] = changed_omitted.into();
+        report["impacted_nodes"] = Value::Array(r.impacted);
+        report["impacted_files"] = r.files.into();
+        report["impacted_files_omitted"] = file_omitted.into();
+        report["edges"] = Value::Array(r.edges);
+        report["edges_omitted"] = edge_omitted.into();
+        report["truncated"] = truncated.into();
+        report["total_impacted"] = r.total.into();
+        report["nodes_omitted"] = node_omitted.into();
+        report["resolution"] = resolution.into();
+        report["unresolved_call_sites"] = r.unresolved.into();
+        report
     };
-    if r.impacted.is_empty() {
-        out["confidence"] = json!(confidence(conn, root, &paths, &r)?);
+    if let Some(warning) = warning {
+        out["confidence"] = warning.into();
     }
     savings(
         &mut out,

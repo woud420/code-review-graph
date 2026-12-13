@@ -283,6 +283,30 @@ mod tests {
     }
 
     #[test]
+    fn scoped_aliases_remain_local_after_incremental_rebinding() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        for module in ["first", "second"] {
+            fs::write(root.join(format!("{module}.py")), "def run(): pass\n")?;
+        }
+        let mut graph = Graph::open(&root.join("graph.db"))?;
+        for module in ["first", "second"] {
+            fs::write(
+                root.join("consumer.py"),
+                format!(
+                    "def inside():\n    import {module} as api\n    api.run()\ndef outside(): api.run()\n"
+                ),
+            )?;
+            graph.sync(root, false)?;
+            let calls = graph.callees("consumer.py::inside")?;
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].file, format!("{module}.py"));
+            assert!(graph.callees("consumer.py::outside")?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn local_leaf_prefers_the_first_definition_over_later_and_imported_matches() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
