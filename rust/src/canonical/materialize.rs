@@ -298,6 +298,19 @@ impl<'a> Writer<'a> {
         }
         resolved.sort_unstable();
         for (index, call) in facts.calls.iter().enumerate() {
+            if let Some(offset) = facts.syntax.rust_locals.get(&index) {
+                let extra = serde_json::json!({"receiver_binding":"local","source_offset":offset});
+                write_call.execute(params![
+                    qualified(path, &call.caller),
+                    call.callee,
+                    path,
+                    call.line as i64,
+                    "unresolved",
+                    extra.to_string(),
+                    1
+                ])?;
+                continue;
+            }
             let shadowed = facts.go.shadowed.get(&index);
             let site = (call.caller.as_str(), call.callee.as_str(), call.line);
             let lookup = |(caller, raw, line): &(String, String, usize)| {

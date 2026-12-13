@@ -101,7 +101,7 @@ impl Evidence {
                 .or_default()
                 .push(edge.dst.clone());
         }
-        if STORY.is_match(&edge.file) {
+        if edge.extra["receiver_binding"] == "local" || STORY.is_match(&edge.file) {
             return;
         }
         self.incoming

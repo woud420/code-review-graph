@@ -6,6 +6,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct SyntaxFacts {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub rust_module_items: BTreeSet<String>,
+    // A local and an item with the same name can both be called on one line.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) rust_locals: BTreeMap<usize, usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_language: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

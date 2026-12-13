@@ -1,3 +1,5 @@
+mod scopes;
+
 use super::syntax::{collision_id, direct_target, field, qualified, record, text};
 use crate::model::{Call, ParsedFile, syntax::Site};
 use std::{
@@ -31,6 +33,11 @@ pub(crate) fn add_inline_items(node: Node<'_>, source: &str, names: &mut BTreeSe
     }
 }
 
+struct Symbols {
+    test_file: bool,
+    names: HashSet<String>,
+}
+
 pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
     let mut file = ParsedFile::default();
     let mut cursor = root.walk();
@@ -38,13 +45,21 @@ pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
         .named_children(&mut cursor)
         .filter_map(|node| module_item_name(node, source).map(str::to_owned))
         .collect();
-    let test_file = crate::model::test_file(&path.to_string_lossy(), None);
-    let mut names = HashSet::new();
+    let mut symbols = Symbols {
+        test_file: crate::model::test_file(&path.to_string_lossy(), None),
+        names: HashSet::new(),
+    };
     walk(
-        root, source, &mut file, "", "<module>", test_file, &mut names,
+        root,
+        source,
+        &mut file,
+        "",
+        "<module>",
+        &mut symbols,
+        &mut Vec::new(),
     );
     for site in file.syntax.sites.values_mut().flatten() {
-        if names.contains(&site.raw) {
+        if symbols.names.contains(&site.raw) {
             site.target = Some(site.raw.clone());
         }
     }
@@ -75,7 +90,10 @@ fn resolve_variants(file: &mut ParsedFile, root: Node<'_>, source: &str) {
         }
         names
     });
-    for call in &mut file.calls {
+    for (index, call) in file.calls.iter_mut().enumerate() {
+        if file.syntax.rust_locals.contains_key(&index) {
+            continue;
+        }
         let scoped;
         let name = match call.callee.split_once("::") {
             // Inline functions share file-level identities, unlike associated methods.
@@ -245,15 +263,16 @@ fn in_dead_rust_branch(node: Node<'_>, src: &str) -> bool {
     false
 }
 
-fn walk(
+fn walk<'s>(
     node: Node<'_>,
-    source: &str,
+    source: &'s str,
     file: &mut ParsedFile,
     class: &str,
     caller: &str,
-    test_file: bool,
-    names: &mut HashSet<String>,
+    symbols: &mut Symbols,
+    locals: &mut Vec<&'s str>,
 ) {
+    let names = &mut symbols.names;
     let mut scope = class;
     let mut owner = caller;
     let identity;
@@ -276,7 +295,7 @@ fn walk(
         }
         "function_item" | "function_signature_item" => {
             if let Some(name) = field(node, "name", source) {
-                let is_test = test(name, node, source, test_file);
+                let is_test = test(name, node, source, symbols.test_file);
                 let kind = if is_test { "Test" } else { "Function" };
                 let base = qualified(class, name);
                 identity = if names.insert(base.clone()) {
@@ -330,7 +349,13 @@ fn walk(
                 let receiver = callee.kind() == "field_expression"
                     && field(callee, "value", source) == Some("self");
                 let associated = field(callee, "path", source) == Some("Self");
-                if receiver || associated {
+                if callee.kind() == "identifier"
+                    && locals.contains(&target.trim_start_matches("r#"))
+                {
+                    file.syntax
+                        .rust_locals
+                        .insert(file.calls.len(), node.start_byte());
+                } else if receiver || associated {
                     file.syntax
                         .sites
                         .entry(node.start_position().row + 1)
@@ -355,10 +380,9 @@ fn walk(
         }
         _ => {}
     }
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        walk(child, source, file, scope, owner, test_file, names);
-    }
+    scopes::children(node, source, locals, |child, locals| {
+        walk(child, source, file, scope, owner, symbols, locals);
+    });
 }
 
 #[cfg(test)]

@@ -105,6 +105,17 @@ pub(super) fn run(conn: &Connection, selected: &Value, root: &Path) -> Result<Ve
             {
                 continue;
             }
+            if selected["language"] == "rust"
+                && !seen.contains(text(&n, "qualified_name"))
+                && read_edges(conn, false, text(&n, "qualified_name"), "CALLS")?
+                    .iter()
+                    .any(|e| {
+                        e.extra["receiver_binding"] == "local"
+                            && e.target.trim_start_matches("r#") == name.trim_start_matches("r#")
+                    })
+            {
+                continue;
+            }
             if text(&n, "name").rsplit_once("@L").is_some_and(|(_, tail)| {
                 !tail.is_empty() && tail.bytes().all(|b| b.is_ascii_digit())
             }) {

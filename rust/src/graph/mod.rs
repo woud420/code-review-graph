@@ -612,6 +612,9 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
         let mut unbound = HashMap::new();
         let mut imported = None;
         for (index, call) in module.facts.calls.iter().enumerate() {
+            if module.facts.syntax.rust_locals.contains_key(&index) {
+                continue;
+            }
             if (call.caller == MODULE || module.symbol_counts.get(&call.caller) == Some(&1))
                 && let Some(target) = match &go_bindings {
                     Some(bindings) => bindings.resolve(index, call),

@@ -57,6 +57,44 @@ def read_graph(path, root):
     return result
 
 
+def check_rust_delta(root, merged, lexical):
+    for group in ("files", "symbols", "declarations", "node_attributes"):
+        assert merged[group] == lexical[group], group
+
+    def sites(rows, *, corrected):
+        for kind, src, dst, path, line, _, _, resolution, extra in map(json.loads, rows.elements()):
+            assert kind in {"CALLS", "TESTED_BY"}, (kind, src, dst)
+            caller, target = (src, dst) if kind == "CALLS" else (dst, src)
+            if corrected:
+                assert extra["receiver_binding"] == "local" and resolution in ("unresolved", None)
+                offset = extra["source_offset"]
+                source = (root / path).read_bytes()
+                assert source.startswith(target.encode(), offset) and source.count(b"\n", 0, offset) + 1 == line
+            yield kind, caller, target.rsplit("::", 1)[-1].rsplit(".", 1)[-1], path, line
+
+    raw, expected = merged["edge_attributes"], lexical["edge_attributes"]
+    before = Counter(sites(raw - expected, corrected=False))
+    after = Counter(sites(expected - raw, corrected=True))
+    # Offsets split identical calls that the release coalesces on one source line.
+    assert before.keys() == after.keys() and before <= after, (before - after, after - before)
+    print(f"Rust lexical reference corrected {before.total()} edges and retained {after.total()-before.total()} repeated sites")
+
+
+def compare(reference, candidate, report_path):
+    report = {}
+    for group in QUERIES:
+        missing = reference[group] - candidate[group]
+        extra = candidate[group] - reference[group]
+        report[group] = {"reference": reference[group].total(), "candidate": candidate[group].total(),
+                         "missing": missing.total(), "extra": extra.total(),
+                         "missing_examples": sorted(missing)[:5], "extra_examples": sorted(extra)[:5]}
+        print(f"{group}: {reference[group].total()} reference, {candidate[group].total()} Rust,"
+              f" {missing.total()} missing, {extra.total()} extra")
+    if report_path:
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    return all(not row["missing"] and not row["extra"] for row in report.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--upstream", type=Path, required=True)
@@ -92,38 +130,37 @@ def main():
         directory = Path(tmp).resolve()
         root = directory / "source"
         new_repo(root, files)
-        graphs = []
-        counts = {}
         env = {key: val for key, val in os.environ.items() if not key.startswith(("CRG_", "PYTHON", "FASTMCP_"))}
         env.update(CRG_SERIAL_PARSE="1", PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
                    CRG_HOME=str(directory / "registry"))
-        for name, command in [("python", [sys.executable, "-m", "code_review_graph"]),
-                              ("rust", [str(args.binary.resolve())])]:
+
+        def build(name, command, reference=None):
             data = directory / name
             options = dict(env, CRG_DATA_DIR=str(data))
-            if name == "python":
-                options["PYTHONPATH"] = str(proposal_reference(source, directory, 1256) if args.fixtures else source)
-            counts[name] = fixture_build_counts(command, root, options, data / "graph.db", include_raw=args.fixtures)
-            graphs.append(read_graph(data / "graph.db", root))
-    reference, candidate = graphs
-    report = {}
-    for group in QUERIES:
-        missing = reference[group] - candidate[group]
-        extra = candidate[group] - reference[group]
-        report[group] = {"reference": reference[group].total(), "candidate": candidate[group].total(),
-                         "missing": missing.total(), "extra": extra.total(),
-                         "missing_examples": sorted(missing)[:5], "extra_examples": sorted(extra)[:5]}
-        print(f"{group}: {reference[group].total()} reference, {candidate[group].total()} Rust,"
-              f" {missing.total()} missing, {extra.total()} extra")
-    if args.report:
-        args.report.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    for phase in counts["python"]:
-        print(f"{phase} build edges (emitted, stored): Python {counts['python'][phase]}, Rust {counts['rust'][phase]}")
-    if counts["python"] != counts["rust"]:
-        return 1
+            if reference is not None:
+                options["PYTHONPATH"] = str(reference)
+            counts = fixture_build_counts(command, root, options, data / "graph.db", include_raw=args.fixtures)
+            return counts, read_graph(data / "graph.db", root)
+
+        package = proposal_reference(source, directory, 1256) if args.fixtures else source
+        counts, reference = build("python", [sys.executable, "-m", "code_review_graph"], package)
+        actual_counts, candidate = build("rust", [str(args.binary.resolve())])
+        if args.rust_tree:
+            print("Merged Python vs native, including Rust callback corrections")
+            raw_report = args.report.with_stem(args.report.stem + "-merged") if args.report else None
+            compare(reference, candidate, raw_report)
+            oracle = Path(__file__).with_name("rust_binding_reference.py")
+            adjusted_counts, adjusted = build("lexical", [sys.executable, str(oracle)], source)
+            assert counts["full"][0] == adjusted_counts["full"][0], (counts, adjusted_counts)
+            check_rust_delta(root, reference, adjusted)
+            print("Python with lexical Rust bindings vs native")
+            counts, reference = adjusted_counts, adjusted
+    matches = compare(reference, candidate, args.report)
+    for phase in counts:
+        print(f"{phase} build edges (emitted, stored): Python {counts[phase]}, Rust {actual_counts[phase]}")
     if args.fixtures:
         compare_member_occurrences(source, args.binary, env)
-    return int(any(row["missing"] or row["extra"] for row in report.values()))
+    return int(not matches or counts != actual_counts)
 
 
 if __name__ == "__main__":
