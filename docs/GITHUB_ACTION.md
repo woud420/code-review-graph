@@ -49,7 +49,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
@@ -67,7 +67,7 @@ uses a Node 24 action and requires Actions Runner 2.327.1 or newer.
 To turn the review into a merge gate:
 
 ```yaml
-      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           fail-on-risk: high
@@ -134,7 +134,7 @@ The `details` input adds more of what the graph knows, under one folded
 `Graph context` heading after the report:
 
 ```yaml
-      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
           details: all          # or e.g. "risk,hubs,graph"
@@ -215,10 +215,10 @@ database) with `actions/cache`:
   markup characters and strips control characters from symbol names and file
   paths, on top of the server-side `_sanitize_name()` step.
 - **Version pinning.** The examples use the full commit SHA of a native
-  revision on `woud420/code-review-graph`’s `rust-port-proof` branch.
+  revision on `woud420/code-review-graph`’s `main` branch.
   To update, select a reviewed commit from that branch and replace the SHA in
   your workflow. This pins the Action, CLI, renderer and Cargo lockfile
-  together. [Native branch history](https://github.com/woud420/code-review-graph/commits/rust-port-proof/)
+  together. [Native branch history](https://github.com/woud420/code-review-graph/commits/main/)
 - **Fork PRs**: `pull_request` runs from forks get a read-only
   `GITHUB_TOKEN`, so they cannot post the comment directly. Use an
   unprivileged `pull_request` workflow with `comment: false`, upload the

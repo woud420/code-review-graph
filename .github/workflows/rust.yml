@@ -1,8 +1,6 @@
 name: Rust port
 
 on:
-  push:
-    branches: [rust-port-proof]
   pull_request:
     branches-ignore: [main, testing, staging]
     paths: ['rust/**', 'code-review-graph-vscode/**', 'Dockerfile', '.dockerignore', 'Cargo.*', 'rust-toolchain.toml', 'Makefile', '.github/workflows/rust.yml']

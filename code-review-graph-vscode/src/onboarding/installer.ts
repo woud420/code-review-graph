@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { CliWrapper } from '../backend/cli';
 
-const nativeInstructions = vscode.Uri.parse('https://github.com/woud420/code-review-graph/blob/rust-port-proof/rust/README.md');
+const nativeInstructions = vscode.Uri.parse('https://github.com/woud420/code-review-graph/blob/main/docs/operations/native-installation.md');
 
 export class Installer {
     constructor(private cli: CliWrapper) {}

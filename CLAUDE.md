@@ -8,19 +8,7 @@ Start with `get_minimal_context_tool` for an overview. Use `query_graph_tool` wi
 
 ## Architecture
 
-| Path | Responsibility |
-| --- | --- |
-| `rust/src/public.rs`, `rust/src/cli/` | Public command-line interface, reports, search, visualization, installers and MCP transport. |
-| `rust/src/parser/`, `rust/src/model/` | Language extraction, symbol identities, source spans and syntax facts. |
-| `rust/src/canonical/` | Production SQLite schema and migrations, incremental writes, embeddings and postprocessing. |
-| `rust/src/daemon/` | Standalone watcher for multiple repositories. |
-| `rust/src/pr_comment/`, `action.yml` | Standalone Markdown renderer, risk gate and composite PR review Action. |
-| `rust/assets/` | Tool and prompt metadata, browser assets, evaluation configurations and client integration templates. |
-| `rust/tests/` | Native integration tests and executable comparisons with the pinned upstream release. |
-| `tests/fixtures/` | Language examples. |
-| `code-review-graph-vscode/` | VS Code client and its SQLite reader. |
-
-The schema version must match the VS Code reader. CI builds a fresh database with the release binary and reads its schema version. The Rust README documents optional features, compatible local embedding models and grammar-pack build inputs.
+Use the [architecture map](docs/architecture/README.md) for the Rust source layout. See the [native compatibility contract](docs/contracts/native-compatibility.md) for SQLite and grammar boundaries.
 
 ## Commands
 
@@ -33,7 +21,7 @@ make build
 make cutover
 ```
 
-`make dev` shows the native CLI help. `make check` runs formatting, Clippy, type checks and Rust tests. `make build` produces release executables. Use `make cutover` after provisioning the pinned external Python oracle as described in [the verification guide](rust/README.md#verification). Focused targets such as `make graph-parity` and `make action-render-parity` exercise specific public interfaces.
+`make dev` shows the native CLI help. `make check` runs formatting, Clippy, type checks and Rust tests. `make build` produces release executables. Use `make cutover` after provisioning the pinned external Python oracle as described in [the verification guide](docs/operations/native-verification.md). Focused targets such as `make graph-parity` and `make action-render-parity` exercise specific public interfaces.
 
 ## Engineering and security
 

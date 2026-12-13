@@ -10,7 +10,7 @@ const CLI_TIMEOUT_MS = 60_000;
 const NO_TIMEOUT = 0;
 const INSTALL_ARGS = [
     'install', '--locked', '--git', 'https://github.com/woud420/code-review-graph',
-    '--branch', 'rust-port-proof', '--bin', 'code-review-graph', '--bin', 'crg-daemon', 'code-review-graph-rs',
+    '--branch', 'main', '--bin', 'code-review-graph', '--bin', 'crg-daemon', 'code-review-graph-rs',
 ];
 // How much of the end of watch's stderr to keep for an error message.
 const WATCH_STDERR_TAIL = 2_000;

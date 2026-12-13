@@ -1,8 +1,8 @@
 <h1 align="center">code-review-graph</h1>
 
-This branch builds and installs code-review-graph with Rust. Run `make build` for the native executables and `make check` for the Rust tests. `make cutover` compares them with a separate checkout of the upstream Python release. [Installation, compatibility checks, and optional features](rust/README.md).
+This fork develops the Rust CLI and MCP server on [`main`](https://github.com/woud420/code-review-graph/tree/main). The [upstream project](https://github.com/tirth8205/code-review-graph) maintains the Python implementation. Run `make build` for the native executables and `make check` for the Rust tests. `make cutover` compares them with a separate checkout of the upstream Python release. [Native documentation](docs/README.md).
 
-On Apple Silicon or x86-64 Linux, install the native release with `brew install woud420/tap/code-review-graph`. See [Homebrew installation and upgrades](rust/README.md#install-with-homebrew) for the stable MCP command.
+On Apple Silicon or x86-64 Linux, install the native release with `brew install woud420/tap/code-review-graph`. See [Homebrew installation and upgrades](docs/operations/native-installation.md#install-with-homebrew) for the stable MCP command.
 
 <p align="center">
   <a href="https://trendshift.io/repositories/23329?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-23329"
@@ -31,7 +31,7 @@ On Apple Silicon or x86-64 Linux, install the native release with `brew install 
   <a href="https://github.com/tirth8205/code-review-graph/stargazers"><img src="https://img.shields.io/github/stars/tirth8205/code-review-graph?style=flat-square" alt="Stars"></a>
   <a href="https://opensource.org/licenses/MIT"><img src="https://img.shields.io/badge/License-MIT-yellow.svg?style=flat-square" alt="MIT Licence"></a>
   <a href="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml"><img src="https://github.com/tirth8205/code-review-graph/actions/workflows/ci.yml/badge.svg?branch=staging" alt="CI"></a>
-  <a href="rust/README.md">Native Rust installation and verification</a>
+  <a href="docs/operations/README.md">Native Rust installation and verification</a>
   <a href="https://modelcontextprotocol.io/"><img src="https://img.shields.io/badge/MCP-compatible-green.svg?style=flat-square" alt="MCP"></a>
   <a href="https://code-review-graph.com"><img src="https://img.shields.io/badge/website-code--review--graph.com-blue?style=flat-square" alt="Website"></a>
   <a href="https://discord.gg/3p58KXqGFN"><img src="https://img.shields.io/badge/discord-join-5865F2?style=flat-square&logo=discord&logoColor=white" alt="Discord"></a>
@@ -47,7 +47,7 @@ On Apple Silicon or x86-64 Linux, install the native release with `brew install 
   <a href="docs/GITHUB_ACTION.md">GitHub Action</a> ·
   <a href="docs/REPRODUCING.md">Reproducing the benchmarks</a> ·
   <a href="docs/ROADMAP.md">Roadmap</a> ·
-  <a href="docs/INDEX.md">All docs</a>
+  <a href="docs/README.md">All docs</a>
 </p>
 
 <br>
@@ -70,10 +70,10 @@ AI coding tools often re-read large parts of a codebase to review a change. `cod
 
 ## Quick Start
 
-Install the native binaries from this branch with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS archives include the 173 custom grammars from the pinned language pack. For local model inference, download the archive whose name ends in `-local-embeddings` from the fork’s Rust workflow. [Build cache and offline installation](rust/README.md).
+Install the native binaries from `main` with Cargo and the toolchain in `rust-toolchain.toml`. The Linux and macOS archives include the 173 custom grammars from the pinned language pack. For local model inference, download the archive whose name ends in `-local-embeddings` from the fork’s Rust workflow. [Build cache and offline installation](docs/operations/native-installation.md#build-the-grammar-pack).
 
 ```bash
-cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch main code-review-graph-rs --bin code-review-graph --bin crg-daemon
 code-review-graph install              # set up the AI coding tools found on this machine
 code-review-graph build                # parse the codebase
 code-review-graph detect-changes --brief  # see what your last change touches
@@ -158,7 +158,7 @@ Build time scales with repository size; a cold build of a ~3,000-file repository
 <br>
 
 ```bash
-cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon --force
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch main code-review-graph-rs --bin code-review-graph --bin crg-daemon --force
 code-review-graph doctor             # every copy, MCP entry and hook, and the version each runs
 code-review-graph install --dry-run  # see what changes, then run install
 code-review-graph build              # once: new file types and fixes reach only re-parsed files
@@ -295,12 +295,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502 # rust-port-proof
+      - uses: woud420/code-review-graph@4170eeb9ecce768d7142b4dae9ae8a879a26c502
         with:
           github-token: ${{ secrets.GITHUB_TOKEN }}
 ```
 
-This example pins a commit from the fork’s `rust-port-proof` branch. The Action uses Cargo to build the native CLI and renderer from that commit. [Runner requirements, inputs and caching](docs/GITHUB_ACTION.md) · [Repository workflow](.github/workflows/pr-review.yml)
+This example pins a commit from the fork’s `main` branch. The Action uses Cargo to build the native CLI and renderer from that commit. [Runner requirements, inputs and caching](docs/GITHUB_ACTION.md) · [Repository workflow](.github/workflows/pr-review.yml)
 
 </details>
 
@@ -667,7 +667,7 @@ Optional dependency groups:
 cargo build --release --locked --features local-embeddings,google-embeddings,tokenizer,svg
 ```
 
-Local inference supports BERT safetensors models with mean pooling and optional normalization. The default MiniLM model downloads on first use. Custom Python model code, quantized models and other encoder architectures require a different backend. See the [native model and verification guide](rust/README.md).
+Local inference supports BERT safetensors models with mean pooling and optional normalization. The default MiniLM model downloads on first use. Custom Python model code, quantized models and other encoder architectures require a different backend. See the [native embeddings guide](docs/operations/native-optional-features.md#local-cpu-embeddings).
 
 ### Environment Variables
 
@@ -893,7 +893,7 @@ promotion is automatic: a person reviews and merges each one. See
 <br>
 
 ```bash
-git clone --branch rust-port-proof https://github.com/woud420/code-review-graph.git
+git clone --branch main https://github.com/woud420/code-review-graph.git
 cd code-review-graph
 make check
 make build

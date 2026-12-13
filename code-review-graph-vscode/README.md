@@ -21,7 +21,7 @@ Visualise code dependencies, blast radius, and review context from your code gra
 
 ### 1. Install the Extension
 
-Download the `code-review-graph-vsix` artifact from a successful run of the fork’s [Rust port workflow](https://github.com/woud420/code-review-graph/actions/workflows/rust.yml?query=branch%3Arust-port-proof). Extract the ZIP, then select **Extensions → … → Install from VSIX** and choose `code-review-graph.vsix`. The stable VS Code test installs that same file.
+Download the `code-review-graph-vsix` artifact from a successful run of the fork’s [main CI workflow](https://github.com/woud420/code-review-graph/actions/workflows/ci.yml?query=branch%3Amain). Extract the ZIP, then select **Extensions → … → Install from VSIX** and choose `code-review-graph.vsix`. The stable VS Code test installs that same file.
 
 Open a workspace containing `.code-review-graph/graph.db` to browse an existing graph. The extension uses the editor host’s SQLite reader, including on VS Code 1.85. Install the native backend to build or update a graph.
 
@@ -30,10 +30,10 @@ Open a workspace containing `.code-review-graph/graph.db` to browse an existing 
 The extension requires the native `code-review-graph` CLI to parse your codebase.
 
 ```bash
-cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch main code-review-graph-rs --bin code-review-graph --bin crg-daemon
 ```
 
-On Linux and macOS, the Cargo installer builds the full 173-grammar backend. For offline installation or an existing backend, see the [native build instructions](../rust/README.md) and set `codeReviewGraph.cliPath` to that executable.
+On Linux and macOS, the Cargo installer builds the full 173-grammar backend. For offline installation or an existing backend, see the [native build instructions](../docs/operations/native-installation.md) and set `codeReviewGraph.cliPath` to that executable.
 
 Cargo builds the CLI with the Rust toolchain specified in the repository.
 

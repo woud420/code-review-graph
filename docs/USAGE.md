@@ -1,11 +1,11 @@
 # User Guide
 
-The Rust port tracks the public behavior of code-review-graph 2.4.0. Build options and supported model formats are described in the [native guide](../rust/README.md).
+The Rust port tracks the public behavior of code-review-graph 2.4.0. See [native installation](operations/native-installation.md) for build options and [optional features](operations/native-optional-features.md) for supported model formats.
 
 ## Installation
 
 ```bash
-cargo install --locked --git https://github.com/woud420/code-review-graph --branch rust-port-proof code-review-graph-rs --bin code-review-graph --bin crg-daemon
+cargo install --locked --git https://github.com/woud420/code-review-graph --branch main code-review-graph-rs --bin code-review-graph --bin crg-daemon
 code-review-graph install    # set up the AI coding tools found on this machine
 code-review-graph build      # parse the codebase
 code-review-graph doctor     # optional: check the copies, the graph and the hooks

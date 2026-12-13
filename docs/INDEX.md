@@ -1,6 +1,6 @@
-# Documentation Index
+# Upstream reference index
 
-- [Native installation and verification](../rust/README.md) covers Cargo builds, optional features, supported model formats and the pinned Python comparison.
+For Rust architecture, contracts, and runbooks, start with the [documentation index](README.md).
 
 - [USAGE.md](USAGE.md): install, configure, and use the CLI and MCP tools
 - [COMMANDS.md](COMMANDS.md): reference for the CLI commands and their exit codes, the 30 MCP tools, 5 MCP prompts, and skills

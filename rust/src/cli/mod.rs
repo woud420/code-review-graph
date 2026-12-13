@@ -1,5 +1,6 @@
 mod args;
 mod changes;
+mod commit_context;
 mod doctor;
 mod index;
 use code_review_graph_rs::git::Vcs;
@@ -62,6 +63,15 @@ pub fn dispatch() -> Result<()> {
         return Ok(());
     };
     match command {
+        Command::CommitContext {
+            commit,
+            repo,
+            git_ai,
+            json,
+        } => {
+            let root = root(repo.as_deref(), false)?;
+            commit_context::run(&root, &commit, git_ai.as_deref(), json)
+        }
         Command::Install(options) => install::run(options),
         Command::Uninstall(options) => install::uninstall::run(options),
         Command::Readonly { args } => std::process::exit(install::readonly(&args)?),
