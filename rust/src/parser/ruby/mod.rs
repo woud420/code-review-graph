@@ -200,17 +200,26 @@ impl Extractor<'_> {
         else {
             return false;
         };
-        if path
-            .named_children(&mut path.walk())
-            .any(|c| c.kind() == "interpolation")
-        {
+        let mut raw = String::new();
+        for part in path.named_children(&mut path.walk()) {
+            match part.kind() {
+                "interpolation" | "escape_sequence" => return false,
+                "string_content" => raw.push_str(self.text(part)),
+                _ => {}
+            }
+        }
+        if raw.is_empty() {
             return false;
         }
-        let raw = self.text(path).trim_matches(['\'', '"']).to_string();
-        self.file
-            .ruby
-            .imports
-            .push((method.into(), raw, n.start_position().row + 1));
+        let deferred = method == "autoload"
+            || std::iter::successors(n.parent(), |n| n.parent())
+                .any(|parent| matches!(parent.kind(), "method" | "singleton_method"));
+        self.file.ruby.imports.push(crate::model::ruby::RubyImport {
+            form: method.into(),
+            module: raw,
+            line: n.start_position().row + 1,
+            deferred,
+        });
         true
     }
     fn visit(&mut self, n: Node<'_>, scope: &mut Scope) {

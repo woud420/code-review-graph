@@ -46,7 +46,7 @@ pub(super) fn apply(plan: &mut Plan, root: &Path, dry: bool) -> Result<()> {
     let tracked = files.split('\0').collect::<BTreeSet<_>>();
     let mut entries = BTreeSet::new();
     let mut planned = BTreeSet::new();
-    for change in &plan.0 {
+    for change in &plan.changes {
         let Ok(rel) = change.path.strip_prefix(root) else {
             continue;
         };

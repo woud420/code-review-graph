@@ -62,6 +62,14 @@ Cursor and Gemini hooks run in Bash and return their editor protocol messages us
 
 Use `uninstall --platform NAME` to remove a binding while retaining the graph. Full `uninstall` previews the repository and user files it will remove or edit. `--keep-data` preserves the index, `--keep-user-configs` limits cleanup to repositories, and `--all-repos` includes repositories in the registry. Registered external graph data directories are preserved.
 
+## Updates and discovery
+
+The first update of an older native index rebuilds the parser cache so unchanged files pick up the new import rules. The public database stays on schema v15. Older native binaries cannot update the upgraded cache. Use a separate data directory when comparing versions.
+
+Builds and automatic change reviews skip files listed in the repository's `.code-review-graph/install-manifest.json` while they are untracked. Staging a file opts it into the graph. A missing or unreadable record leaves files visible.
+
+Import-cycle reports distinguish immediate dependencies, deferred loads and type-only imports. The TypeScript resolver reads JSONC and follows relative `extends` chains inside the project. As in Python, a config-only `update` leaves previously indexed consumers unchanged. Run `build` to refresh every consumer after changing alias or import settings. The native daemon refreshes aliases during its live indexing pass.
+
 ## Verification
 
 The comparison uses upstream commit `7ba9d17ab6fd281026b914d8da4c0dc98d013474`. The Make targets use a sibling checkout named `../crg-reference` and its virtual environment by default. From the native repository root, provision that checkout once and run the comparisons.

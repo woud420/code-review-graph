@@ -1,3 +1,4 @@
+pub(crate) mod installed;
 pub mod svn;
 use anyhow::{Context, Result, bail};
 use std::{
@@ -134,13 +135,16 @@ pub fn changed_paths(root: &Path, base: &str, scope: Scope) -> Result<Vec<String
             }
         }
     }
+    let installed = std::cell::LazyCell::new(|| installed::paths(root));
     if !paths.is_empty() {
         let (_, unknown) = run(&["ls-files", "--others", "--exclude-standard", "-z"])?;
         paths.extend(
             unknown
                 .split(|&b| b == 0)
                 .filter(|v| !v.is_empty())
-                .filter_map(|b| std::str::from_utf8(b).ok().map(str::to_owned)),
+                .filter_map(|b| std::str::from_utf8(b).ok())
+                .filter(|p| !installed.contains(Path::new(p)))
+                .map(str::to_owned),
         );
     }
     if paths.is_empty() {
@@ -163,7 +167,10 @@ pub fn changed_paths(root: &Path, base: &str, scope: Scope) -> Result<Vec<String
                 continue;
             }
             if let Ok(name) = std::str::from_utf8(&row[3..]) {
-                paths.push(name.strip_prefix(&prefix).unwrap_or(name).to_owned());
+                let name = name.strip_prefix(&prefix).unwrap_or(name);
+                if !row.starts_with(b"??") || !installed.contains(Path::new(name)) {
+                    paths.push(name.to_owned());
+                }
             }
             if row[..2].iter().any(|b| matches!(b, b'R' | b'C')) {
                 fields.next();

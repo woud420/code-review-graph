@@ -8,7 +8,7 @@ use std::{
 pub(super) struct Change {
     pub path: PathBuf,
     pub shown: String,
-    pub before: Option<String>,
+    pub before: Option<Vec<u8>>,
     pub after: Option<String>,
     prior_permissions: Option<fs::Permissions>,
     pub mode: Option<u32>,
@@ -25,6 +25,13 @@ pub(super) fn display_path(path: &Path, root: &Path, home: &Path) -> String {
 }
 
 pub(super) fn read(base: &Path, relative: &Path) -> Result<Option<String>> {
+    read_bytes(base, relative)?
+        .map(String::from_utf8)
+        .transpose()
+        .with_context(|| format!("reading {}", base.join(relative).display()))
+}
+
+pub(super) fn read_bytes(base: &Path, relative: &Path) -> Result<Option<Vec<u8>>> {
     ensure!(
         relative
             .components()
@@ -40,7 +47,7 @@ pub(super) fn read(base: &Path, relative: &Path) -> Result<Option<String>> {
             check.display()
         );
     }
-    match fs::read_to_string(&check) {
+    match fs::read(&check) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e).with_context(|| format!("reading {}", check.display())),
@@ -48,12 +55,16 @@ pub(super) fn read(base: &Path, relative: &Path) -> Result<Option<String>> {
 }
 
 #[derive(Default)]
-pub(super) struct Plan(pub Vec<Change>);
+pub(super) struct Plan {
+    pub changes: Vec<Change>,
+    // Managed assets are recorded even if the installed bytes need no changes.
+    pub managed: Vec<PathBuf>,
+}
 
 impl Plan {
     pub fn current(&self, base: &Path, file: &str) -> Result<Option<String>> {
         let path = base.join(file);
-        if let Some(change) = self.0.iter().find(|change| change.path == path) {
+        if let Some(change) = self.changes.iter().find(|change| change.path == path) {
             return Ok(change.after.clone());
         }
         read(base, Path::new(file))
@@ -67,7 +78,10 @@ impl Plan {
             Ok(text.into())
         })?;
         #[cfg(unix)]
-        if let Some(change) = self.0.iter_mut().find(|c| c.path == base.join(&backup))
+        if let Some(change) = self
+            .changes
+            .iter_mut()
+            .find(|c| c.path == base.join(&backup))
             && let Ok(meta) = base.join(file).symlink_metadata()
         {
             use std::os::unix::fs::PermissionsExt;
@@ -85,11 +99,11 @@ impl Plan {
         render: impl FnOnce(&str) -> Result<String>,
     ) -> Result<()> {
         let path = base.join(relative);
-        if let Some(index) = self.0.iter().position(|c| c.path == path) {
-            let change = &mut self.0[index];
+        if let Some(index) = self.changes.iter().position(|c| c.path == path) {
+            let change = &mut self.changes[index];
             let after = render(change.after.as_deref().unwrap_or(""))?;
-            if change.before.as_deref().unwrap_or("") == after {
-                self.0.remove(index);
+            if change.before.as_deref().unwrap_or_default() == after.as_bytes() {
+                self.changes.remove(index);
             } else {
                 change.after = Some(after);
             }
@@ -104,16 +118,33 @@ impl Plan {
             needs_mode = meta.permissions().mode() & 0o777 != 0o755;
         }
         if before.as_deref().unwrap_or("") != after || needs_mode {
-            self.0.push(Change {
-                prior_permissions: fs::metadata(&path).ok().map(|m| m.permissions()),
+            self.stage(
                 path,
                 shown,
-                before,
-                after: Some(after),
-                mode: executable.then_some(0o755),
-            });
+                before.map(String::into_bytes),
+                Some(after),
+                executable.then_some(0o755),
+            );
         }
         Ok(())
+    }
+
+    pub fn stage(
+        &mut self,
+        path: PathBuf,
+        shown: String,
+        before: Option<Vec<u8>>,
+        after: Option<String>,
+        mode: Option<u32>,
+    ) {
+        self.changes.push(Change {
+            prior_permissions: fs::metadata(&path).ok().map(|m| m.permissions()),
+            path,
+            shown,
+            before,
+            after,
+            mode,
+        });
     }
 
     pub fn remove_known(
@@ -126,20 +157,13 @@ impl Plan {
         let before = read(base, Path::new(path))?;
         if before.as_deref().is_some_and(matches) {
             let path = base.join(path);
-            self.0.push(Change {
-                prior_permissions: fs::metadata(&path).ok().map(|m| m.permissions()),
-                path,
-                shown,
-                before,
-                after: None,
-                mode: None,
-            });
+            self.stage(path, shown, before.map(String::into_bytes), None, None);
         }
         Ok(())
     }
 
     pub fn print(&self) {
-        if self.0.is_empty() {
+        if self.changes.is_empty() {
             println!(
                 "\n[dry-run] Every file is already up to date.\n\n[dry-run] No files were modified."
             );
@@ -147,12 +171,12 @@ impl Plan {
         }
         println!(
             "\n[dry-run] Install would change {} file(s):\n",
-            self.0.len()
+            self.changes.len()
         );
-        for c in &self.0 {
+        for c in &self.changes {
             let mut diff = crate::cli::wire::diff::unified(
                 &c.shown,
-                c.before.as_deref().unwrap_or(""),
+                &String::from_utf8_lossy(c.before.as_deref().unwrap_or_default()),
                 c.after.as_deref().unwrap_or(""),
             );
             if c.before.is_none() {
@@ -183,14 +207,14 @@ impl Plan {
 
     pub fn apply(&self) -> Result<()> {
         let mut written: Vec<&Change> = vec![];
-        for c in &self.0 {
+        for c in &self.changes {
             let attempt = (|| -> Result<()> {
                 ensure!(
                     !c.path.ancestors().any(Path::is_symlink),
                     "symlink in {}",
                     c.path.display()
                 );
-                let current = match fs::read_to_string(&c.path) {
+                let current = match fs::read(&c.path) {
                     Ok(s) => Some(s),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                     Err(e) => return Err(e.into()),
@@ -210,7 +234,7 @@ impl Plan {
                     if fs::read(&w.path).ok().as_deref() == w.after.as_deref().map(str::as_bytes) {
                         match &w.before {
                             Some(s) => {
-                                replace(&w.path, s.as_bytes(), None)?;
+                                replace(&w.path, s, None)?;
                                 if let Some(permissions) = &w.prior_permissions {
                                     fs::set_permissions(&w.path, permissions.clone())?;
                                 }

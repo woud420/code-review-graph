@@ -52,9 +52,10 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         ("4", 6),
         ("5", 7),
         ("11", 9),
+        ("13", 11),
     ];
     if cfg!(crg_full_grammars) {
-        versions.extend([("6", 8), ("12", 10)]);
+        versions.extend([("6", 8), ("12", 10), ("14", 12)]);
     }
     for (index_version, legacy_cache) in versions {
         let temp = tempfile::tempdir()?;
@@ -141,7 +142,7 @@ fn compact_build_preserves_a_legacy_full_index() -> Result<()> {
     let canonical = Connection::open(&db)?;
     let cache = db.with_extension("rust-cache");
     let private = Connection::open(&cache)?;
-    for (public_version, private_version) in [("6", 8), ("12", 10)] {
+    for (public_version, private_version) in [("6", 8), ("12", 10), ("14", 12)] {
         canonical.execute(
             "UPDATE metadata SET value=? WHERE key='rust_index_version'",
             [public_version],

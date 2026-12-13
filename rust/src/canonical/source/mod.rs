@@ -275,12 +275,6 @@ impl<'a> Source<'a> {
                         *result.imports.entry((line, name.to_owned())).or_default() += 1;
                     }
                 }
-                "import_statement" => {
-                    if let Some(module) = field(node, "source", source) {
-                        let module = module.trim_matches(['\'', '"']).to_owned();
-                        *result.imports.entry((line, module)).or_default() += 1;
-                    }
-                }
                 _ => {}
             }
             let mut cursor = node.walk();
@@ -306,11 +300,6 @@ mod tests {
                 "sample.rs",
                 "use lib::{item, item as alt, other}; use lib::item;",
                 vec![("lib::item", 3), ("lib::other", 1)],
-            ),
-            (
-                "sample.ts",
-                "import 'item'; export * from 'item'; import 'item'; export * from 'other';",
-                vec![("item", 2)],
             ),
         ] {
             let source = Source::parse(Path::new(file), code)?;

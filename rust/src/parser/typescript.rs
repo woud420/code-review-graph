@@ -3,7 +3,10 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use tree_sitter::{Node, Parser};
 
-use crate::model::{Call, Export, Import, ParsedFile, Symbol};
+use crate::model::{
+    Call, Export, Import, ParsedFile, Symbol,
+    typescript::{ImportForm, ModuleImport},
+};
 
 pub fn parse_typescript(path: &Path, source: &str) -> Result<ParsedFile> {
     let grammar = match path.extension().and_then(|ext| ext.to_str()) {
@@ -54,6 +57,31 @@ fn function_value(node: Node<'_>) -> bool {
         node.kind(),
         "function_expression" | "arrow_function" | "generator_function" | "function"
     )
+}
+
+fn import_form(node: Node<'_>) -> ImportForm {
+    if has_token(node, "type") {
+        return ImportForm::TypeOnly;
+    }
+    let clause = node
+        .named_children(&mut node.walk())
+        .find(|child| child.kind() == "import_clause");
+    if let Some(clause) = clause
+        && clause.named_child_count() == 1
+        && let Some(names) = clause
+            .named_child(0)
+            .filter(|n| n.kind() == "named_imports")
+    {
+        let mut cursor = names.walk();
+        let mut items = names
+            .named_children(&mut cursor)
+            .filter(|n| n.kind() == "import_specifier")
+            .peekable();
+        if items.peek().is_some() && items.all(|n| has_token(n, "type")) {
+            return ImportForm::InlineTypes;
+        }
+    }
+    ImportForm::Statement
 }
 
 struct Extractor<'a> {
@@ -113,6 +141,11 @@ impl<'s> Extractor<'s> {
             return;
         };
         let module = self.name(source);
+        self.file.typescript.imports.push(ModuleImport {
+            module: module.into(),
+            line: node.start_position().row + 1,
+            form: import_form(node),
+        });
         let count = self.file.imports.len();
         let mut stack = children(node);
         while let Some(child) = stack.pop() {
@@ -195,13 +228,38 @@ impl<'s> Extractor<'s> {
         let Some(arg) = args.named_child(0) else {
             return false;
         };
-        if args.named_child_count() != 1 || arg.kind() != "string" {
+        if args.named_child_count() != 1
+            || !(arg.kind() == "string"
+                || arg.kind() == "template_string" && !has_token(arg, "template_substitution"))
+        {
             return false;
         }
-        let module = self.name(arg);
+        let raw = self.text(arg);
+        let Some(module) = raw.get(1..raw.len().saturating_sub(1)) else {
+            return false;
+        };
         if module.is_empty() {
             return false;
         }
+        let deferred = name == "import"
+            || std::iter::successors(node.parent(), |n| n.parent()).any(|n| {
+                function_value(n)
+                    || matches!(
+                        n.kind(),
+                        "function_declaration"
+                            | "method_definition"
+                            | "generator_function_declaration"
+                    )
+            });
+        self.file.typescript.imports.push(ModuleImport {
+            module: module.into(),
+            line: node.start_position().row + 1,
+            form: if deferred {
+                ImportForm::Deferred
+            } else {
+                ImportForm::Require
+            },
+        });
         // File-wide aliases must be visible throughout the module. A require
         // inside a block still records a module dependency.
         let binding = node
@@ -242,6 +300,19 @@ impl<'s> Extractor<'s> {
             _ => self.import("", "", module),
         }
         true
+    }
+
+    // Static dependencies survive a dead branch even when its ordinary calls are pruned.
+    fn branch_imports(&mut self, branch: Node<'_>) {
+        let mut pending = vec![branch];
+        while let Some(node) = pending.pop() {
+            if node.kind() == "call_expression"
+                && let Some(target) = node.child_by_field_name("function")
+            {
+                self.module_call(node, self.text(target));
+            }
+            pending.extend(children(node).into_iter().rev());
+        }
     }
 
     fn reference(&self, node: Node<'_>) -> Option<String> {
@@ -471,9 +542,11 @@ impl<'s> Extractor<'s> {
                             };
                             cond = inner;
                         }
-                        if matches!(self.text(cond), "false" | "0") {
-                            let dead = node.child_by_field_name("consequence");
-                            nested.retain(|n| Some(*n) != dead);
+                        if matches!(self.text(cond), "false" | "0")
+                            && let Some(dead) = node.child_by_field_name("consequence")
+                        {
+                            self.branch_imports(dead);
+                            nested.retain(|n| *n != dead);
                         }
                     }
                 }
@@ -702,6 +775,22 @@ mod tests {
                 .iter()
                 .any(|s| s.name == "View" && s.start_line == 1 && s.end_line == 4)
         );
+    }
+
+    #[test]
+    fn static_import_counts_exclude_re_exports() {
+        let file = parse_typescript(
+            Path::new("sample.ts"),
+            "import 'item'; export * from 'item'; import 'item'; export * from 'other';",
+        )
+        .unwrap();
+        let modules: Vec<_> = file
+            .typescript
+            .imports
+            .iter()
+            .map(|site| (site.line, site.module.as_str()))
+            .collect();
+        assert_eq!(modules, [(1, "item"), (1, "item")]);
     }
 
     #[test]

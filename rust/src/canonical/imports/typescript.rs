@@ -1,6 +1,9 @@
 use super::import_target;
-use crate::canonical::{Writer, qualified};
-use crate::model::{Export, ParsedFile};
+use crate::canonical::{Writer, import_edge, qualified};
+use crate::model::{
+    Export, ParsedFile,
+    typescript::{ImportForm, ModuleImport},
+};
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use std::collections::{BTreeMap, HashSet};
@@ -73,6 +76,56 @@ impl Writer<'_> {
             self.ts_paths
                 .resolve(file, specifier, |p| self.paths.contains(p))
         })
+    }
+
+    pub(in crate::canonical) fn write_script_imports(
+        &self,
+        tx: &Transaction<'_>,
+        relative: &str,
+        path: &str,
+        imports: &[ModuleImport],
+    ) -> Result<()> {
+        if imports.is_empty() {
+            return Ok(());
+        }
+        let mut rows: Vec<(String, usize, Option<&str>)> = Vec::new();
+        let mut first = BTreeMap::<String, usize>::new();
+        for site in imports {
+            let target = self
+                .script_module(relative, &site.module)
+                .map(|file| self.root.join(file).to_string_lossy().into_owned())
+                .unwrap_or_else(|| site.module.clone());
+            let context = match site.form {
+                ImportForm::TypeOnly => Some("type_only"),
+                ImportForm::InlineTypes if !self.ts_paths.keeps_empty_imports(relative) => {
+                    Some("type_only")
+                }
+                ImportForm::Deferred => Some("deferred"),
+                _ => None,
+            };
+            // Module calls upgrade the first edge to the strongest load and cite its line.
+            // Separate import statements still contribute independently to build counts.
+            if matches!(site.form, ImportForm::Require | ImportForm::Deferred)
+                && let Some(&index) = first.get(&target)
+            {
+                let (_, line, old) = &mut rows[index];
+                if old.is_some() && (context.is_none() || *old == Some("type_only")) {
+                    *old = context;
+                    *line = site.line;
+                }
+                continue;
+            }
+            first.entry(target.clone()).or_insert(rows.len());
+            rows.push((target, site.line, context));
+        }
+        for (target, line, context) in rows {
+            let extra = match context {
+                Some(value) => serde_json::json!({"import_context":value}),
+                None => serde_json::json!({}),
+            };
+            import_edge(tx, path, &target, line, &extra, 1)?;
+        }
+        Ok(())
     }
 
     pub(in crate::canonical) fn script_import_targets(

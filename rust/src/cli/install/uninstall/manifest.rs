@@ -1,5 +1,5 @@
+use super::super::record;
 use super::report::{self, Report};
-use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
@@ -8,36 +8,19 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Serialize)]
-struct Manifest {
-    version: u8,
-    files: Vec<String>,
-}
 fn allowed(path: &str) -> bool {
     let p = Path::new(path);
     report::clean_relative(p) && !p.starts_with(".git") && !p.starts_with(".code-review-graph")
 }
 pub(super) fn repo_files(root: &Path) -> Vec<String> {
-    let m = root.join(".code-review-graph/install-manifest.json");
+    let m = root.join(record::PATH);
     if m.is_symlink() || root.join(".code-review-graph").is_symlink() {
         return vec![];
     }
-    let Some(doc) = fs::read_to_string(m)
+    fs::read(&m)
         .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-    else {
-        return vec![];
-    };
-    if doc["version"] != 1 {
-        return vec![];
-    }
-    doc["files"]
-        .as_array()
-        .and_then(|a| {
-            a.iter()
-                .map(|v| v.as_str().filter(|p| allowed(p)).map(str::to_owned))
-                .collect()
-        })
+        .map(|raw| record::parse(&raw, &m))
+        .filter(|files| files.iter().all(|file| allowed(file)))
         .unwrap_or_default()
 }
 pub(super) fn untracked(root: &Path, files: &[String]) -> BTreeSet<PathBuf> {
@@ -57,26 +40,20 @@ pub(super) fn untracked(root: &Path, files: &[String]) -> BTreeSet<PathBuf> {
         .collect()
 }
 pub(super) fn forget(r: &Report, root: &Path, files: Vec<String>, only: &BTreeSet<PathBuf>) {
-    let path = root.join(".code-review-graph/install-manifest.json");
+    let path = root.join(record::PATH);
     if !path.is_symlink()
         && !root.join(".code-review-graph").is_symlink()
         && let Ok(before) = fs::read_to_string(&path)
     {
-        let left: Vec<_> = files
-            .iter()
-            .filter(|s| !r.was_touched(&root.join(s)))
-            .cloned()
-            .collect();
-        if left != files {
+        let mut left = files;
+        let count = left.len();
+        left.retain(|s| !r.was_touched(&root.join(s)));
+        if left.len() != count {
             if left.is_empty() {
                 let _ = fs::remove_file(&path);
             } else {
-                let mut files = left;
-                files.sort();
-                files.dedup();
-                if let Ok(after) = serde_json::to_string_pretty(&Manifest { version: 1, files }) {
-                    let _ = report::atomic(&path, &before, &(after + "\n"), false);
-                }
+                let after = record::render(&left.into_iter().collect());
+                let _ = report::atomic(&path, &before, &after, false);
             }
         }
     }

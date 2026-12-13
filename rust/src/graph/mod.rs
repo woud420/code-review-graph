@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 12 } else { 11 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 14 } else { 13 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
@@ -56,7 +56,7 @@ fn validate(conn: &Connection) -> Result<()> {
     );
     ensure!(
         (1..=SCHEMA_VERSION).contains(&version)
-            && (!matches!(version, 8 | 10) || cfg!(crg_full_grammars)),
+            && (!matches!(version, 8 | 10 | 12) || cfg!(crg_full_grammars)),
         "unsupported Rust graph schema {version}"
     );
     Ok(())
@@ -424,7 +424,7 @@ struct Resolver {
     php: php::Methods,
     python: HashMap<String, python::Scope>,
     csharp: csharp_index::Bindings,
-    ts_paths: crate::tsconfig::TsPaths,
+    ts_paths: crate::config::typescript::TsPaths,
     modules: BTreeMap<String, Module>,
 }
 
@@ -722,7 +722,7 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
     let root: String = tx.query_row("SELECT value FROM metadata WHERE key='root'", [], |r| {
         r.get(0)
     })?;
-    let ts_paths = crate::tsconfig::TsPaths::load(Path::new(&root), modules.keys());
+    let ts_paths = crate::config::typescript::TsPaths::load(Path::new(&root), modules.keys());
     let csharp = csharp_index::Bindings::collect(projects, &modules);
     let php = php::Methods::collect(Path::new(&root), &modules);
     let resolver = Resolver {

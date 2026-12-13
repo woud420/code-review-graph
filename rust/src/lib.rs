@@ -1,4 +1,5 @@
 pub mod canonical;
+pub mod config;
 pub mod daemon;
 pub mod git;
 pub mod graph;
@@ -8,4 +9,3 @@ mod parser;
 pub use graph::random;
 pub use parser::{parse_file, parse_file_in_repo};
 pub mod registry;
-mod tsconfig;

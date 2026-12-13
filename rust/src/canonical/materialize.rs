@@ -20,7 +20,7 @@ impl<'a> Writer<'a> {
         Ok(Self {
             rust_modules: Default::default(),
             hcl: hcl::Modules::load(root, staging)?,
-            ts_paths: crate::tsconfig::TsPaths::load(root, paths.iter()),
+            ts_paths: crate::config::typescript::TsPaths::load(root, paths.iter()),
             staging,
             root,
             paths,
@@ -85,10 +85,18 @@ impl<'a> Writer<'a> {
                 1,
             )?;
         }
-        for (form, module, line) in &facts.ruby.imports {
-            let (target, extra) =
-                crate::parser::ruby::imports::resolve(root, relative, form, module, paths);
-            import_edge(tx, path, &target, *line, &extra, 1)?;
+        for site in &facts.ruby.imports {
+            let (target, mut extra) = crate::parser::ruby::imports::resolve(
+                root,
+                relative,
+                &site.form,
+                &site.module,
+                paths,
+            );
+            if site.deferred {
+                extra["import_context"] = "deferred".into();
+            }
+            import_edge(tx, path, &target, site.line, &extra, 1)?;
         }
         for e in &facts.syntax.edges {
             let reference = ((source.language == "vbnet"
@@ -153,6 +161,7 @@ impl<'a> Writer<'a> {
                 1,
             )?;
         }
+        self.write_script_imports(tx, relative, path, &facts.typescript.imports)?;
         let script_targets = if typescript::script(source.language) {
             self.script_import_targets(relative, facts)?
         } else {

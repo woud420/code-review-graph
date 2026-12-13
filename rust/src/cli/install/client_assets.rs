@@ -327,6 +327,7 @@ pub(super) fn hooks(
                 .replace("__CRG_SH__", &shell_quote(binary))
                 .replace("\"__CRG_REPO__\"", &shell_quote(root));
             plan.edit(base, path, path.into(), true, |_| Ok(rendered))?;
+            plan.managed.push(base.join(path));
         }
     }
     if chosen(clients, "opencode") {

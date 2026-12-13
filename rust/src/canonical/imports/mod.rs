@@ -1,5 +1,6 @@
 pub(crate) mod rust;
 pub(super) mod typescript;
+mod typing;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
@@ -8,6 +9,7 @@ use tree_sitter::Node;
 #[derive(Default)]
 pub(super) struct ImportDetails {
     statements: BTreeMap<usize, Statement>,
+    guards: typing::Guards,
 }
 
 struct Statement {
@@ -29,26 +31,11 @@ impl ImportDetails {
             if parent.kind() == "function_definition" && context.is_none() {
                 context = Some("deferred");
             }
-            if parent.kind() == "if_statement"
-                && let Some(condition) = parent.child_by_field_name("condition")
+            if matches!(parent.kind(), "if_statement" | "elif_clause")
+                && self.guards.unreachable(parent, child, source)
             {
-                let expr = source[condition.byte_range()].trim();
-                let (negated, term) = expr
-                    .strip_prefix("not ")
-                    .map(|v| (true, v))
-                    .unwrap_or((false, expr));
-                let type_only = matches!(
-                    term,
-                    "False"
-                        | "0"
-                        | "TYPE_CHECKING"
-                        | "typing.TYPE_CHECKING"
-                        | "typing_extensions.TYPE_CHECKING"
-                );
-                let consequence = parent.child_by_field_name("consequence") == Some(child);
-                if type_only && consequence != negated {
-                    context = Some("type_only");
-                }
+                context = Some("type_only");
+                break;
             }
             child = parent;
         }

@@ -270,6 +270,7 @@ impl Inventory {
         recurse_submodules: Option<bool>,
     ) -> Result<Self> {
         let tracked = submodule_inventory(root, recurse_submodules);
+        let installed = crate::git::installed::untracked(root);
         let custom = crate::parser::custom::Registry::load(root);
         let rules = std::sync::Arc::new(ignores(root)?);
         let mut files = BTreeSet::new();
@@ -315,6 +316,9 @@ impl Inventory {
                 let entry = entry?;
                 let p = entry.path();
                 let path = logical.join(p.strip_prefix(&physical)?);
+                if logical.as_os_str().is_empty() && installed.contains(&path) {
+                    continue;
+                }
                 let kind = entry.file_type();
                 if kind.is_some_and(|t| t.is_dir()) {
                     directories.insert(p.to_owned());

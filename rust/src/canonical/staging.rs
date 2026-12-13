@@ -99,6 +99,7 @@ impl Manifest {
         staging: &Connection,
         root: &Path,
         full: bool,
+        sources: &super::Sources<'_>,
     ) -> Result<Applied> {
         begin_edges(tx)?;
         let mut result = Applied::default();
@@ -141,6 +142,14 @@ impl Manifest {
         tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected")?;
         if !full {
             expand_dependents(tx)?;
+            // Live indexes refresh aliases immediately. The upstream update command
+            // only reparses changed sources and their graph dependents.
+            if !matches!(sources, super::Sources::Build { .. }) {
+                tx.execute_batch("INSERT OR IGNORE INTO affected
+                    SELECT file_path FROM nodes WHERE kind='File' AND language IN ('typescript','tsx','javascript')
+                    AND EXISTS(SELECT 1 FROM original_changes WHERE file LIKE '%/tsconfig.json'
+                        OR file LIKE '%/tsconfig.app.json' OR file LIKE '%/jsconfig.json')")?;
+            }
             postprocess::flow_changes::capture(tx, old.keys())?;
         }
         tx.execute(
@@ -230,9 +239,6 @@ fn expand_dependents(tx: &Transaction<'_>) -> Result<()> {
                 UNION SELECT e.file_path FROM edges e JOIN deps d ON e.target_qualified=d.file
                    WHERE e.kind='IMPORTS_FROM'
             ) INSERT OR IGNORE INTO affected SELECT file FROM deps")?;
-    tx.execute_batch("INSERT OR IGNORE INTO affected
-                SELECT file_path FROM nodes WHERE kind='File' AND language IN ('typescript','tsx','javascript')
-                AND EXISTS(SELECT 1 FROM original_changes WHERE file LIKE '%/tsconfig.json' OR file LIKE '%/jsconfig.json')")?;
     tx.execute_batch("INSERT OR IGNORE INTO affected
                 SELECT e.file_path FROM original_changes c JOIN edges e INDEXED BY idx_edges_target_kind
                   ON e.target_qualified >= c.file || '::' AND e.target_qualified < c.file || ':;'
