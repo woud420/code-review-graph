@@ -567,7 +567,7 @@ pub fn index_sources(
     }
     let mut postprocess = if changed || project_edit || effective_level != postprocess::Level::None
     {
-        postprocess::process(&tx, effective_level, full)?
+        postprocess::process_with_root(&tx, Some(&root), effective_level, full)?
     } else {
         postprocess::Report::default()
     };

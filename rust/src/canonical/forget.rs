@@ -263,7 +263,12 @@ pub fn run(
     replace_edges(&tx)?;
     super::python_imports::resolve(&tx)?;
     set_metadata(&tx, "intentionally_incomplete", "1")?;
-    report.derived = Some(postprocess::process(&tx, postprocess::Level::Full, false)?);
+    report.derived = Some(postprocess::process_with_root(
+        &tx,
+        Some(root),
+        postprocess::Level::Full,
+        false,
+    )?);
     let vectors = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embeddings')",
         [],

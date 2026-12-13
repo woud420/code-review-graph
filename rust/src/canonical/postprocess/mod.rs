@@ -22,6 +22,7 @@ use rusqlite::{Transaction, params};
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Level {
@@ -305,14 +306,27 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> 
     Ok((call_targets, test_sources))
 }
 
+fn stored_root(db: &rusqlite::Connection) -> Result<Option<PathBuf>> {
+    Ok(super::metadata(db, "repo_root")?.map(PathBuf::from))
+}
+
 pub fn process(tx: &Transaction<'_>, level: Level, full: bool) -> Result<Report> {
+    process_with_root(tx, stored_root(tx)?.as_deref(), level, full)
+}
+
+pub(super) fn process_with_root(
+    tx: &Transaction<'_>,
+    root: Option<&Path>,
+    level: Level,
+    full: bool,
+) -> Result<Report> {
     let stages = Stages {
         resolve: level != Level::None,
         fts: level != Level::None,
         flows: level == Level::Full,
         communities: level == Level::Full,
     };
-    let report = compute(tx, stages, full)?;
+    let report = compute(tx, root, stages, full)?;
     if level == Level::Full {
         tx.execute_batch("INSERT OR REPLACE INTO metadata VALUES('postprocess_level','full');
             INSERT OR REPLACE INTO metadata VALUES('last_postprocessed_at',strftime('%Y-%m-%dT%H:%M:%S','now','localtime'))")?;
@@ -347,7 +361,12 @@ fn java_changed(tx: &Transaction<'_>, full: bool) -> Result<bool> {
         )?)
 }
 
-fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
+fn compute(
+    tx: &Transaction<'_>,
+    root: Option<&Path>,
+    stages: Stages,
+    full: bool,
+) -> Result<Report> {
     let mut report = Report {
         rescript: rescript::resolve(tx)?,
         ..Report::default()
@@ -403,14 +422,14 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
             } else {
                 flow_changes::retrace(tx)?
             };
-            report.flows_detected = flows::store(tx, &entities, &links, candidates.as_ref())?;
+            report.flows_detected = flows::store(tx, root, &entities, &links, candidates.as_ref())?;
             report
                 .timing
                 .insert("flows_s".into(), stage.elapsed().as_secs_f64());
         }
         if stages.communities {
             let stage = std::time::Instant::now();
-            report.communities_detected = communities::store(tx, &entities, &links)?;
+            report.communities_detected = communities::store(tx, root, &entities, &links)?;
             report
                 .timing
                 .insert("communities_s".into(), stage.elapsed().as_secs_f64());
@@ -420,11 +439,17 @@ fn compute(tx: &Transaction<'_>, stages: Stages, full: bool) -> Result<Report> {
 }
 
 pub fn refresh_flows(tx: &Transaction<'_>) -> Result<usize> {
-    flows::store(tx, &nodes(tx)?, &edges(tx)?, None)
+    flows::store(
+        tx,
+        stored_root(tx)?.as_deref(),
+        &nodes(tx)?,
+        &edges(tx)?,
+        None,
+    )
 }
 
 pub fn refresh_communities(tx: &Transaction<'_>) -> Result<usize> {
-    communities::store(tx, &nodes(tx)?, &edges(tx)?)
+    communities::store(tx, stored_root(tx)?.as_deref(), &nodes(tx)?, &edges(tx)?)
 }
 
 pub struct StandaloneReport {
@@ -435,8 +460,8 @@ pub struct StandaloneReport {
 }
 
 pub fn rerun(
-    path: &std::path::Path,
-    root: &std::path::Path,
+    path: &Path,
+    root: &Path,
     flows: bool,
     communities: bool,
     fts: bool,
@@ -446,8 +471,8 @@ pub fn rerun(
 }
 
 pub fn rerun_with_embeddings(
-    path: &std::path::Path,
-    root: &std::path::Path,
+    path: &Path,
+    root: &Path,
     flows: bool,
     communities: bool,
     fts: bool,
@@ -481,6 +506,7 @@ pub fn rerun_with_embeddings(
     let incomplete = super::metadata(&tx, "build_state")?.as_deref() == Some("in-progress");
     let computed = compute(
         &tx,
+        Some(root),
         Stages {
             resolve: true,
             flows,

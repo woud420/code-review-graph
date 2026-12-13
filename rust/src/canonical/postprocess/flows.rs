@@ -1,8 +1,9 @@
 use super::{Edge, Node, patterns::*};
 use crate::model::test_file;
 use anyhow::Result;
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::path::Path;
 
 pub fn conventional_entry(name: &str, language: &str, extra: &serde_json::Value) -> bool {
     let decorated = match extra.get("decorators") {
@@ -27,7 +28,8 @@ struct Adjacency {
 }
 
 impl Adjacency {
-    fn new(nodes: &[Node], edges: &[Edge], repo: Option<&str>) -> Self {
+    fn new(nodes: &[Node], edges: &[Edge], root: Option<&Path>) -> Self {
+        let repo = root.and_then(Path::to_str);
         let by_name: HashMap<_, _> = nodes
             .iter()
             .enumerate()
@@ -41,7 +43,7 @@ impl Adjacency {
                 let (test, flagged) = *files.entry(node.file.as_str()).or_insert_with(|| {
                     (
                         test_file(&node.file, repo),
-                        sensitive_file(repo.map(std::path::Path::new), &node.file),
+                        sensitive_file(root, &node.file),
                     )
                 });
                 (
@@ -142,18 +144,12 @@ impl Adjacency {
 
 pub(super) fn store(
     tx: &Transaction<'_>,
+    root: Option<&Path>,
     nodes: &[Node],
     edges: &[Edge],
     candidates: Option<&HashSet<String>>,
 ) -> Result<usize> {
-    let repo: Option<String> = tx
-        .query_row(
-            "SELECT value FROM metadata WHERE key='repo_root'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let adj = Adjacency::new(nodes, edges, repo.as_deref());
+    let adj = Adjacency::new(nodes, edges, root);
     let mut flows = Vec::new();
     for (start, node) in nodes.iter().enumerate() {
         if candidates.is_some_and(|names| !names.contains(&node.qn))
@@ -223,14 +219,8 @@ pub fn removed_flow_scores(
     }
     let mut nodes = super::nodes(conn)?;
     let mut edges = super::edges(conn)?;
-    let repo: Option<String> = conn
-        .query_row(
-            "SELECT value FROM metadata WHERE key='repo_root'",
-            [],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let original = Adjacency::new(&nodes, &edges, repo.as_deref());
+    let root = super::stored_root(conn)?;
+    let original = Adjacency::new(&nodes, &edges, root.as_deref());
     let callers: HashSet<_> = removed
         .iter()
         .flat_map(|r| r.callers.iter().map(String::as_str))
@@ -282,7 +272,7 @@ pub fn removed_flow_scores(
             });
         }
     }
-    let adj = Adjacency::new(&nodes, &edges, repo.as_deref());
+    let adj = Adjacency::new(&nodes, &edges, root.as_deref());
     let mut scores = HashMap::new();
     for (i, n) in nodes[..start].iter().enumerate() {
         if !entry_ids.contains(&n.id) {

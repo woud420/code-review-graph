@@ -163,13 +163,17 @@ struct FileMembers<'a> {
     members: &'a [usize],
 }
 
-fn restore_build_order(tx: &Transaction<'_>, files: &mut [FileMembers<'_>]) -> Result<()> {
+fn restore_build_order(
+    tx: &Transaction<'_>,
+    root: Option<&Path>,
+    files: &mut [FileMembers<'_>],
+) -> Result<()> {
     if metadata(tx, "last_build_type")?.as_deref() != Some("incremental") {
         return Ok(());
     }
     // Reinserted files move to the end of rowid order. Ties use the first
     // occurrence, so both sorts must preserve parser order within each file.
-    if let Some(root) = metadata(tx, "repo_root")?.as_deref().map(Path::new)
+    if let Some(root) = root
         && Vcs::detect(root) == Vcs::None
     {
         return order_unversioned(root, files, |file| file.path);
@@ -178,7 +182,7 @@ fn restore_build_order(tx: &Transaction<'_>, files: &mut [FileMembers<'_>]) -> R
     Ok(())
 }
 
-fn groups(tx: &Transaction<'_>, nodes: &[Node]) -> Result<Vec<Group>> {
+fn groups(tx: &Transaction<'_>, root: Option<&Path>, nodes: &[Node]) -> Result<Vec<Group>> {
     let symbols: Vec<_> = nodes
         .iter()
         .enumerate()
@@ -191,7 +195,7 @@ fn groups(tx: &Transaction<'_>, nodes: &[Node]) -> Result<Vec<Group>> {
             members,
         })
         .collect();
-    restore_build_order(tx, &mut files)?;
+    restore_build_order(tx, root, &mut files)?;
     let paths: Vec<Vec<&str>> = files
         .iter()
         .map(|file| file.path.split('/').filter(|s| !s.is_empty()).collect())
@@ -282,7 +286,12 @@ fn dedupe(groups: &mut [Group]) {
     }
 }
 
-pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Result<usize> {
+pub(super) fn store(
+    tx: &Transaction<'_>,
+    root: Option<&Path>,
+    nodes: &[Node],
+    edges: &[Edge],
+) -> Result<usize> {
     #[cfg(crg_native_igraph)]
     let partition = if available() {
         leiden::detect(tx, nodes)?
@@ -292,10 +301,10 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
     #[cfg(crg_native_igraph)]
     let (detector, mut groups) = match partition {
         Some(groups) => ("leiden", groups),
-        None => ("file", groups(tx, nodes)?),
+        None => ("file", groups(tx, root, nodes)?),
     };
     #[cfg(not(crg_native_igraph))]
-    let (detector, mut groups) = ("file", groups(tx, nodes)?);
+    let (detector, mut groups) = ("file", groups(tx, root, nodes)?);
     dedupe(&mut groups);
     let membership: HashMap<_, _> = groups
         .iter()

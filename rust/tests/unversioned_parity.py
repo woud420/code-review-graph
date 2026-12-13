@@ -29,6 +29,44 @@ def rename_first_member(binary, root, env):
     assert updated == clean, [k for k in clean if updated[k] != clean[k]]
 
 
+def legacy_postprocess(binary, root, env):
+    # Ten groups keep parent and child files together. Discovery visits z.rs
+    # before inner/a.rs even when the filesystem returns alphabetical entries.
+    for i in range(10):
+        group = root / f"part{i}"
+        (group / "inner").mkdir(parents=True)
+        (group / "z.rs").write_text(f"pub fn primary{i}() {{}}\n")
+        (group / "inner/a.rs").write_text(f"pub fn nested{i}() {{}}\n")
+    (root / "auth.rs").write_text("pub fn start() { leaf(); }\nfn leaf() {}\n")
+    data = Path(env["CRG_DATA_DIR"])
+    env = dict(env, CRG_IGRAPH_LIBRARY=str(data / "absent"))
+    db = data / "graph.db"
+    fresh = root.parent / "legacy-clean"
+
+    def run(command, target):
+        subprocess.run(
+            [binary, command, "--repo", root, "--data-dir", target],
+            cwd=root, env=env, check=True, timeout=30,
+        )
+
+    run("update", data)
+    run("build", fresh)
+    clean = read_graph(fresh / "graph.db", root)
+    assert clean["flows"] and clean["communities"]
+    updated = read_graph(db, root)
+    assert updated == clean, [k for k in clean if updated[k] != clean[k]]
+    with sqlite3.connect(db) as conn:
+        last_build = conn.execute("SELECT value FROM metadata WHERE key='last_build_type'").fetchone()
+        assert last_build == ("incremental",)
+        deleted = conn.execute("DELETE FROM metadata WHERE key='repo_root'")
+        assert deleted.rowcount == 1
+    run("postprocess", data)
+    refreshed = read_graph(db, root)
+    assert refreshed == clean, [k for k in clean if refreshed[k] != clean[k]]
+    with sqlite3.connect(db) as conn:
+        assert conn.execute("SELECT value FROM metadata WHERE key='repo_root'").fetchone() is None
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",type=Path,required=True)
@@ -60,9 +98,10 @@ def main():
             obs.append((order,read_graph(db,root)))
             if name == "native":
                 rename_first_member(binary, root, env)
+                legacy_postprocess(binary, root, env)
         assert obs[0][0]==obs[1][0],obs
         for k,wanted in obs[0][1].items(): assert wanted==obs[1][1][k],k
-    print("Unversioned Rust tree: file insertion order, all nine graph projections and community names matched")
+    print("Unversioned Rust tree: file order and all nine projections matched including legacy postprocessing")
 
 
 if __name__=="__main__":
