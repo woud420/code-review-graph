@@ -33,6 +33,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: make check
+      - name: Verify parser concurrency and vector reuse with explicit settings
+        run: CRG_PARSE_WORKERS=3 CRG_VECTOR_CACHE=1 cargo test --locked --lib -- parser_pool_limits cache_opt_in_controls
       - run: make native-archive ARCHIVE="code-review-graph-${RUNNER_OS}-${RUNNER_ARCH}.tar.gz"
       - name: Verify the release grammar inventory
         run: cargo test --release --locked --lib full_grammar_inventory_matches_the_pinned_python_pack
@@ -176,6 +178,7 @@ jobs:
               if [[ "$CHECK" == local-embeddings ]]; then
                 uv sync --project reference --python 3.12 --frozen --extra embeddings
                 "$oracle" -B rust/tests/local_embedding_parity.py --upstream reference --binary "$binary"
+                "$oracle" -B rust/tests/embedding_parity.py --vector-cache-only --upstream reference --binary "$binary"
               else
                 repo="$RUNNER_TEMP/embedding-smoke"
                 mkdir "$repo"

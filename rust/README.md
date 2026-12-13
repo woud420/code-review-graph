@@ -64,13 +64,21 @@ Use `uninstall --platform NAME` to remove a binding while retaining the graph. F
 
 ## Updates and discovery
 
-The first update of an older native index rebuilds the parser cache so unchanged files pick up the new import rules. The public database stays on schema v15. Older native binaries cannot update the upgraded cache. Use a separate data directory when comparing versions.
+The first update of an older native index rebuilds the parser cache so unchanged files pick up the new import rules and distinct identities for same-named Rust functions. The public database stays on schema v15. Older native binaries cannot update the upgraded cache. Use a separate data directory when comparing versions.
 
 Builds and automatic change reviews skip files listed in the repository's `.code-review-graph/install-manifest.json` while they are untracked. Staging a file opts it into the graph. A missing or unreadable record leaves files visible.
 
 Import-cycle reports distinguish immediate dependencies, deferred loads and type-only imports. The TypeScript resolver reads JSONC and follows relative `extends` chains inside the project. As in Python, a config-only `update` leaves previously indexed consumers unchanged. Run `build` to refresh every consumer after changing alias or import settings. The native daemon refreshes aliases during its live indexing pass.
 
+## Runtime settings
+
+The [environment variables](../README.md#environment-variables) apply to the native CLI, MCP server and daemon. The default impact engine expands each frontier in SQLite. With `CRG_BFS_ENGINE=networkx`, Rust loads a directed graph in memory and combines parallel edges before applying the direct-only filter. This mode can use more memory and can assign a different score when multiple relationships connect the same nodes. Both engines run without Python.
+
+`CRG_TOOL_TIMEOUT` bounds the wait for read-only graph calls. A timed-out worker can finish in the background. The server discards its result. Builds, postprocessing, embedding, wiki generation and refactor application always run to completion.
+
 ## Verification
+
+The runtime comparisons cover serial and parallel parsing, mixed-edge impact scores, MCP timeouts and recovery, cache invalidation, watch plans and real daemon worker exits. Run `make compare-parser_settings_parity compare-impact_engines_parity compare-timeout_parity compare-embedding_parity compare-watch_settings_parity` to focus on these cases. The daemon comparison waits for three 30-second health checks. The macOS embeddings job also compares cached searches against the reference with NumPy installed.
 
 The comparison uses upstream commit `7ba9d17ab6fd281026b914d8da4c0dc98d013474`. The Make targets use a sibling checkout named `../crg-reference` and its virtual environment by default. From the native repository root, provision that checkout once and run the comparisons.
 

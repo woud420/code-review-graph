@@ -676,7 +676,8 @@ Local inference supports BERT safetensors models with mean pooling and optional 
 | `CRG_HOOK_WORKTREES` | Set to `1` to let the generated git hooks run in linked git worktrees | - |
 | `CRG_EMBEDDING_MODEL` | Default model for local vector embeddings | `all-MiniLM-L6-v2` |
 | `CRG_ACCEPT_CLOUD_EMBEDDINGS` | Set to `1` to suppress the cloud embedding egress warning | - |
-| `CRG_VECTOR_CACHE` | Set to `1` to keep the decoded embedding vectors in memory between semantic searches instead of reading them all back from SQLite on every query. Costs RAM (vectors × dimensions × 4 bytes per cached index) and one open read connection per cached database for the life of the process: on Windows, `graph.db` cannot be deleted or replaced while it is open | - |
+| `CRG_VECTOR_CACHE` | Set to `1` to reuse decoded vectors across searches. Up to four entries share a process, using about four bytes per component plus metadata. Searches stream from SQLite if the file identity or snapshot cannot be verified, including on Windows | `0` |
+| `CRG_BFS_ENGINE` | Select `networkx` for upstream’s legacy in-memory impact scoring in Rust. All other values use SQLite | `sql` |
 | `CRG_MAX_IMPACT_NODES` | Maximum nodes in impact analysis | `500` |
 | `CRG_MAX_IMPACT_DEPTH` | Search depth for blast-radius analysis | `2` |
 | `CRG_MAX_BFS_DEPTH` | Maximum depth for graph traversal | `15` |
@@ -711,7 +712,16 @@ Local inference supports BERT safetensors models with mean pooling and optional 
 | `CRG_OPENAI_DIMENSION` | Pin the embedding dimension (v3 models support reduction) | - |
 | `CRG_OPENAI_BATCH_SIZE` | Batch size for OpenAI-compatible requests | `100` |
 | `NO_COLOR` | Disable ANSI colours in the terminal | - |
-| `CRG_SERIAL_PARSE` | Set to `1` to disable parallel parsing (for debugging) | - |
+| `CRG_SERIAL_PARSE` | Set to `1` to parse on the calling thread. Batches smaller than eight files always use this path | `0` |
+| `CRG_PARSE_WORKERS` | Maximum number of parser threads shared by concurrent builds in a process | Available CPUs, up to 8 |
+| `CRG_WATCH_PLAN_DEPTH` | Directory depth to consider when splitting recursive watches around ignored trees | `3` |
+| `CRG_WATCH_SPLIT_MIN_DIRS` | Minimum ignored directory count that warrants a split | `4` |
+| `CRG_MAX_WATCH_SCHEDULES` | Maximum schedules for the repository before the watcher tries shallower splits and finally a recursive watch | `24` |
+| `CRG_MAX_UNWATCHED_TRACKED` | Maximum refused paths retained for watcher diagnostics | `256` |
+| `CRG_WATCH_HEALTH_INTERVAL` | Minimum seconds between routine health reports | `10` |
+| `CRG_RESTART_BACKOFF` | Initial delay in seconds before another daemon restart attempt. The daemon checks workers every 30 seconds | `30` |
+| `CRG_RESTART_BACKOFF_MAX` | Upper bound in seconds as the delay doubles after repeated failures | `900` |
+| `CRG_RESTART_HEALTHY_AFTER` | Seconds of worker uptime that reset the restart count | `600` |
 | `CRG_ENABLE_ENRICHMENT` | Set to `1` to enable native Pyrefly call resolution on builds and updates. Requires the `pyrefly` executable on PATH. | off |
 | `CRG_DISABLE_ENRICHMENT` | Set to `1` to disable optional Python call enrichment | - |
 
