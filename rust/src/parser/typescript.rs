@@ -3,7 +3,7 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use tree_sitter::{Node, Parser};
 
-use super::syntax::{field, qualified};
+use super::syntax::{disambiguate, field, qualified};
 use crate::model::{
     Call, Export, Import, ParsedFile, Symbol,
     syntax::Definition,
@@ -114,7 +114,7 @@ impl<'s> Extractor<'s> {
         let parent = (!class.is_empty()).then_some(class);
         let params = field(node, "parameters", self.source);
         let returns = field(node, "return_type", self.source);
-        let id = super::extensions::disambiguate(
+        let id = disambiguate(
             &self.file,
             qualified(class, name),
             (

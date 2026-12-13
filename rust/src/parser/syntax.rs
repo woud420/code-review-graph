@@ -1,5 +1,7 @@
 use crate::model::{ParsedFile, Symbol};
+use sha2::{Digest, Sha256};
 use tree_sitter::Node;
+
 pub(super) fn field<'s>(node: Node<'_>, key: &str, source: &'s str) -> Option<&'s str> {
     node.child_by_field_name(key)
         .map(|v| &source[v.byte_range()])
@@ -87,6 +89,37 @@ pub(super) fn qualified(owner: &str, name: &str) -> String {
     } else {
         format!("{owner}.{name}")
     }
+}
+
+pub(super) fn disambiguate(
+    file: &ParsedFile,
+    id: String,
+    signature: impl serde::Serialize,
+) -> String {
+    if !file.syntax.declarations.contains_key(&id) {
+        return id;
+    }
+    let payload = serde_json::to_string(&signature).expect("serializable definition signature");
+    let mut ascii = String::with_capacity(payload.len());
+    for ch in payload.chars() {
+        if ch < '\u{7f}' {
+            ascii.push(ch);
+        } else {
+            use std::fmt::Write;
+            for unit in ch.encode_utf16(&mut [0; 2]) {
+                write!(ascii, "\\u{unit:04x}").expect("writing to string");
+            }
+        }
+    }
+    let suffix = hex::encode(&Sha256::digest(ascii)[..6]);
+    let base = format!("{id}:S{suffix}");
+    if !file.syntax.declarations.contains_key(&base) {
+        return base;
+    }
+    (2..)
+        .map(|n| format!("{base}:{n}"))
+        .find(|v| !file.syntax.declarations.contains_key(v))
+        .unwrap()
 }
 
 pub(super) fn edge(file: &mut ParsedFile, node: Node<'_>, kind: &str, owner: &str, target: &str) {

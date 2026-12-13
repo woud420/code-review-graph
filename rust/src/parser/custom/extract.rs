@@ -3,7 +3,7 @@ use crate::{
     model::{LexicalName, ParsedFile, syntax::Definition},
     parser::{
         extensions,
-        syntax::{call, children, edge, qualified, text},
+        syntax::{call, children, disambiguate, edge, qualified, text},
     },
 };
 use tree_sitter::Node;
@@ -185,7 +185,7 @@ impl Language {
                     &declaration.modifiers,
                     test_file || kind == "Test",
                 );
-                let id = crate::parser::extensions::disambiguate(file, base.clone(), signature);
+                let id = disambiguate(file, base.clone(), signature);
                 if container != scope {
                     file.syntax.containers.insert(id.clone(), container.clone());
                 }
