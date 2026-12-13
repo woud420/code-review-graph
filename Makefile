@@ -70,7 +70,7 @@ PARITY_CASES := cfamily_parity java_parity java_events_parity rescript_modules_p
   rust_scoped_parity worktree_parity doctor_parity watch_parity \
   follow_symlinks_parity rust_project_parity language_coverage_parity custom_grammar_parity visualize_parity \
   history_parity config_parity query_parity detect_parity review_limits_parity package_review_parity \
-  postprocess_parity search_parity import_cycles_parity
+  postprocess_parity search_parity import_cycles_parity duplicate_methods_parity
 PROOF_CASES := cfamily_parity java_parity php_parity lua_parity \
   extended_languages_parity powershell_parity vbnet_parity robot_parity \
   solidity_parity csharp_parity go_parity

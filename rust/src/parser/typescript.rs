@@ -3,16 +3,20 @@ use std::path::Path;
 use anyhow::{Result, anyhow, bail};
 use tree_sitter::{Node, Parser};
 
+use super::syntax::{field, qualified};
 use crate::model::{
     Call, Export, Import, ParsedFile, Symbol,
+    syntax::Definition,
     typescript::{ImportForm, ModuleImport},
 };
 
 pub fn parse_typescript(path: &Path, source: &str) -> Result<ParsedFile> {
-    let grammar = match path.extension().and_then(|ext| ext.to_str()) {
-        Some("tsx") => tree_sitter_typescript::LANGUAGE_TSX,
-        Some("ts" | "cts" | "mts" | "astro") => tree_sitter_typescript::LANGUAGE_TYPESCRIPT,
-        Some("js" | "jsx" | "cjs" | "mjs") => tree_sitter_javascript::LANGUAGE,
+    let (language, grammar) = match path.extension().and_then(|ext| ext.to_str()) {
+        Some("tsx") => ("tsx", tree_sitter_typescript::LANGUAGE_TSX),
+        Some("ts" | "cts" | "mts" | "astro") => {
+            ("typescript", tree_sitter_typescript::LANGUAGE_TYPESCRIPT)
+        }
+        Some("js" | "jsx" | "cjs" | "mjs") => ("javascript", tree_sitter_javascript::LANGUAGE),
         _ => bail!(
             "unsupported JavaScript or TypeScript path {}",
             path.display()
@@ -24,6 +28,7 @@ pub fn parse_typescript(path: &Path, source: &str) -> Result<ParsedFile> {
         .parse(source, None)
         .ok_or_else(|| anyhow!("parser cancelled"))?;
     let mut extractor = Extractor {
+        language,
         source,
         is_test: is_test_file(path),
         file: ParsedFile::default(),
@@ -85,6 +90,7 @@ fn import_form(node: Node<'_>) -> ImportForm {
 }
 
 struct Extractor<'a> {
+    language: &'static str,
     source: &'a str,
     is_test: bool,
     file: ParsedFile,
@@ -101,6 +107,36 @@ impl<'s> Extractor<'s> {
 
     fn binding(&self, node: Node<'_>) -> Option<&'s str> {
         node.child_by_field_name("name").map(|n| self.name(n))
+    }
+
+    fn method_identity(&mut self, node: Node<'_>, class: &str, name: &str) -> String {
+        let kind = function_kind(name);
+        let parent = (!class.is_empty()).then_some(class);
+        let params = field(node, "parameters", self.source);
+        let returns = field(node, "return_type", self.source);
+        let id = super::extensions::disambiguate(
+            &self.file,
+            qualified(class, name),
+            (
+                kind,
+                name,
+                parent,
+                self.language,
+                params,
+                returns,
+                None::<&str>,
+                self.is_test || kind == "Test",
+            ),
+        );
+        self.file.syntax.declarations.insert(
+            id.clone(),
+            Definition {
+                params: params.map(str::to_owned),
+                returns: returns.map(str::to_owned),
+                ..Default::default()
+            },
+        );
+        id
     }
 
     fn symbol(&mut self, node: Node<'_>, kind: &str, name: &str) {
@@ -480,10 +516,10 @@ impl<'s> Extractor<'s> {
                             .map(|child| self.text(*child))
                     });
                     if let Some(name) = name {
-                        caller = if class.is_empty() {
-                            name.into()
+                        caller = if node.kind() == "method_definition" {
+                            self.method_identity(node, &class, name)
                         } else {
-                            format!("{class}.{name}")
+                            qualified(&class, name)
                         };
                         self.symbol(node, function_kind(name), &caller);
                     }
