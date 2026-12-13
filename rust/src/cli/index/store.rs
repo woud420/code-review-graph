@@ -48,6 +48,7 @@ pub fn open(db: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
     code_review_graph_rs::canonical::database::validate(&conn, db)?;
     code_review_graph_rs::canonical::database::migrate::before_read(db, &conn)?;
+    code_review_graph_rs::canonical::embeddings::prepare_snapshot(&conn);
     conn.execute_batch("BEGIN DEFERRED")?;
     Ok(conn)
 }

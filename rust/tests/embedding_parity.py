@@ -49,7 +49,25 @@ def snapshot(path):
         return db.execute("SELECT qualified_name,hex(vector),text_hash,provider FROM embeddings ORDER BY 1").fetchall()
 
 
-def scenario(command, root, env, http, pristine):
+def cache_cases(db):
+    tool = "semantic_search_nodes_tool"
+    query = {"provider": "openai", "query": "unrelated query"}
+    yield "cache-first", tool, query
+    yield "cache-hit", tool, query
+    yield "cache-filtered", tool, dict(query, kind="Class")
+    with sqlite3.connect(db) as conn:
+        original = conn.execute("SELECT vector, qualified_name FROM embeddings ORDER BY rowid").fetchall()
+        assert len(original) >= 3
+        conn.execute("UPDATE embeddings SET vector=zeroblob(16)")
+        conn.commit()
+        yield "cache-tied", tool, query
+        conn.execute("UPDATE embeddings SET vector=? WHERE qualified_name=?", original[-1])
+        conn.commit()
+        yield "cache-updated", tool, query
+        conn.executemany("UPDATE embeddings SET vector=? WHERE qualified_name=?", original)
+
+
+def scenario(command, root, env, http, pristine, cache_only):
     db = root / ".code-review-graph/graph.db"
     with sqlite3.connect(db) as dest:
         pristine.backup(dest)
@@ -71,23 +89,43 @@ def scenario(command, root, env, http, pristine):
               CRG_OPENAI_BATCH_SIZE="2", CRG_OPENAI_DIMENSION="4")
     voyage = dict(VOYAGE_API_KEY="fixture-key", CRG_VOYAGE_BASE_URL=url, CRG_VOYAGE_MODEL="fixture-v",
                   CRG_VOYAGE_BATCH_SIZE="2", CRG_VOYAGE_OUTPUT_DIMENSION="4")
-    with (db.parent / "write.lock").open("w") as lock:
-        lock.write("2468")
-        lock.flush()
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        cli("contended", ["embed"], ai)
-        protocol(ai, [("contended-wire","embed_graph_tool",{"provider":"openai"})])
-    cli("local", ["embed"])
-    for provider in ("openai", "google", "minimax", "voyage"):
-        cli("missing-" + provider, ["embed","--provider",provider])
-    cli("google-without-optional-sdk", ["embed","--provider","google"],
-        {"GOOGLE_API_KEY":"fixture-key","GOOGLE_GEMINI_BASE_URL":url})
-    assert not http.requests
-    protocol({}, [("invalid-provider","embed_graph_tool",{"provider":"not-real"})])
-    cli("index", ["embed"], ai)
+    if not cache_only:
+        with (db.parent / "write.lock").open("w") as lock:
+            lock.write("2468")
+            lock.flush()
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            cli("contended", ["embed"], ai)
+            protocol(ai, [("contended-wire","embed_graph_tool",{"provider":"openai"})])
+        cli("local", ["embed"])
+        for provider in ("openai", "google", "minimax", "voyage"):
+            cli("missing-" + provider, ["embed","--provider",provider])
+        cli("google-without-optional-sdk", ["embed","--provider","google"],
+            {"GOOGLE_API_KEY":"fixture-key","GOOGLE_GEMINI_BASE_URL":url})
+        assert not http.requests
+        protocol({}, [("invalid-provider","embed_graph_tool",{"provider":"not-real"})])
+    cli("index", ["embed", "--provider", "openai"] if cache_only else ["embed"], ai)
     facts["rows"] = snapshot(db)
     assert len(facts["rows"]) >= 3
     assert len(http.requests) >= 2
+    protocol(dict(ai, CRG_VECTOR_CACHE="1"), cache_cases(db))
+    def names(label):
+        result = facts[label]["response"]["result"]["structuredContent"]
+        assert result["search_mode"] == "semantic", result
+        return [row["name"] for row in result["results"]]
+    assert names("cache-first") == names("cache-hit")
+    assert names("cache-filtered") == ["ChargeInvoice"]
+    assert names("cache-updated")[0] == names("cache-tied")[-1]
+    assert snapshot(db) == facts["rows"]
+    sent = len(http.requests)
+    protocol(dict(ai, CRG_VECTOR_CACHE="1", CRG_READ_ONLY="1"), [
+        ("cache-read-only", "semantic_search_nodes_tool", {"provider": "openai", "query": "ChargeInvoice"}),
+    ])
+    assert len(http.requests) == sent
+    assert facts["cache-read-only"]["response"]["result"]["structuredContent"]["search_mode"] == "fts"
+    if cache_only:
+        facts["requests"] = list(http.requests)
+        http.requests.clear()
+        return facts
     cli("again", ["embed","--provider","openai"], ai)
     protocol(ai, [("cached","embed_graph_tool",{}), ("configured-stats","list_graph_stats_tool",{}), ("fts-and-vector","semantic_search_nodes_tool",{"query":"ChargeInvoice"}),
                   ("vector-only","semantic_search_nodes_tool",{"query":"unrelated query","limit":2}),
@@ -151,7 +189,10 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--binary",type=Path,required=True)
     p.add_argument("--upstream",type=Path,required=True)
+    p.add_argument("--vector-cache-only", action="store_true")
     args = p.parse_args()
+    if args.vector_cache_only:
+        __import__("numpy")  # The Python oracle streams when NumPy is unavailable.
     binary,upstream = args.binary.resolve(),args.upstream.resolve()
     pinned_reference(upstream)
     env = {k:v for k,v in os.environ.items() if not k.startswith(("PYTHON","CRG_","FASTMCP_","VOYAGE_","MINIMAX_","GOOGLE_","OPENAI_"))}
@@ -172,8 +213,8 @@ def main():
                 conn.execute("UPDATE metadata SET value='2099-01-01T00:00:00+00:00' WHERE key='last_updated'")
                 conn.commit()
                 conn.backup(copy)
-                expected = scenario(py,root,refenv,http,copy)
-                actual = scenario([str(binary)],root,env,http,copy)
+                expected = scenario(py,root,refenv,http,copy,args.vector_cache_only)
+                actual = scenario([str(binary)],root,env,http,copy,args.vector_cache_only)
             for k in expected:
                 assert actual[k] == expected[k], (k,expected[k],actual[k])
             print(f"{len(expected)} Python/native embedding observations matched, including {len(actual['requests'])} provider requests")

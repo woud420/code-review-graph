@@ -1,4 +1,7 @@
 mod provider;
+mod scoring;
+mod vector_cache;
+
 use anyhow::Result;
 use provider::Provider;
 use rusqlite::{Connection, Row, params};
@@ -199,19 +202,7 @@ pub fn rank(
     kind: Option<&str>,
     limit: usize,
 ) -> Result<Vec<(i64, f64)>> {
-    if std::env::var("CRG_READ_ONLY").is_ok_and(|s| {
-        matches!(
-            s.trim().to_lowercase().as_str(),
-            "1" | "true" | "on" | "yes"
-        )
-    }) {
-        return Ok(vec![]);
-    }
-    if !conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='embeddings')",
-        [],
-        |r| r.get::<_, bool>(0),
-    )? {
+    if super::read_only() || !has_table(conn)? {
         return Ok(vec![]);
     }
     if !conn.query_row("SELECT EXISTS(SELECT 1 FROM embeddings)", [], |r| {
@@ -226,33 +217,21 @@ pub fn rank(
         .vectors(&[query.to_owned()], true)?
         .pop()
         .unwrap_or_default();
-    let norm = vector.iter().map(|v| v * v).sum::<f64>().sqrt();
-    let mut stmt=conn.prepare("SELECT n.id,e.vector FROM embeddings e JOIN nodes n ON n.qualified_name=e.qualified_name WHERE e.provider=?1 AND (?2 IS NULL OR n.kind=?2) ORDER BY e.rowid")?;
-    let mut rows = stmt.query(params![backend.identity, kind])?;
-    let mut ranked = Vec::new();
-    while let Some(r) = rows.next()? {
-        let data: Vec<u8> = r.get(1)?;
-        let mut dot = 0.;
-        let mut ss = 0.;
-        if data.len() == vector.len() * 4 {
-            for (chunk, v) in data.as_chunks::<4>().0.iter().zip(&vector) {
-                let f = f32::from_ne_bytes(*chunk) as f64;
-                dot += v * f;
-                ss += f * f;
-            }
-        }
-        ranked.push((
-            r.get(0)?,
-            if norm > 0. && ss > 0. {
-                dot / (norm * ss.sqrt())
-            } else {
-                0.
-            },
-        ));
+    let cached = vector_cache::get(conn, &backend.identity, vector.len())?;
+    scoring::rank(
+        conn,
+        &backend.identity,
+        &vector,
+        kind,
+        limit,
+        cached.as_deref(),
+    )
+}
+
+pub fn prepare_snapshot(conn: &Connection) {
+    if vector_cache::enabled() && !super::read_only() && has_table(conn).unwrap_or(false) {
+        vector_cache::prepare_snapshot(conn);
     }
-    ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-    ranked.truncate(limit);
-    Ok(ranked)
 }
 
 pub fn available() -> Result<bool> {
