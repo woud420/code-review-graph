@@ -1,4 +1,5 @@
 use super::{Finding, UPGRADE, VERSION, mismatch};
+use code_review_graph_rs::git::Vcs;
 use regex::Regex;
 use serde_json::{Value, json};
 use std::{
@@ -215,6 +216,9 @@ impl<'a> Probes<'a> {
         value.clone()
     }
     pub(super) fn git(&self, args: &[&str]) -> Option<String> {
+        if Vcs::detect(self.root) != Vcs::Git {
+            return None;
+        }
         let git = self.allowed("git")?;
         let mut flags = vec!["-c", "core.fsmonitor=false"];
         flags.extend_from_slice(args);

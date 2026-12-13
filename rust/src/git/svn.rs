@@ -1,20 +1,11 @@
 use super::command;
+use crate::git::Vcs;
 use anyhow::Result;
 use regex::Regex;
 use std::{collections::HashSet, path::Path, sync::LazyLock};
 
 pub fn working_copy(root: &Path) -> bool {
-    root.ancestors()
-        .find_map(|p| {
-            if p.join(".git").exists() {
-                Some(false)
-            } else if p.join(".svn").exists() {
-                Some(true)
-            } else {
-                None
-            }
-        })
-        .unwrap_or(false)
+    Vcs::detect(root) == Vcs::Svn
 }
 
 pub(super) fn revision(base: &str) -> Option<&str> {

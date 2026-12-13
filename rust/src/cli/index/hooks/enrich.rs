@@ -166,7 +166,9 @@ fn enrich(event: &Value) -> Result<Option<String>> {
     let root = std::env::var_os("CRG_REPO_ROOT")
         .and_then(|p| Path::new(&p).canonicalize().ok())
         .or_else(|| {
+            let home = code_review_graph_rs::git::enclosing_home(&cwd);
             cwd.ancestors()
+                .take_while(|p| home.as_deref() != Some(p))
                 .find(|p| p.join(".git").exists())
                 .map(Path::to_owned)
         })

@@ -1,3 +1,4 @@
+use crate::git::Vcs;
 use anyhow::{Context, Result};
 use ignore::{
     WalkBuilder,
@@ -210,7 +211,7 @@ pub fn follow_links(explicit: Option<bool>) -> bool {
 // A gitlink is a single tracked entry until Git expands it. Untracked files
 // inside a submodule belong to its own checkout and never to the parent's index.
 fn submodule_inventory(root: &Path, recurse: Option<bool>) -> Option<BTreeSet<PathBuf>> {
-    if !root.join(".gitmodules").is_file() {
+    if !root.join(".gitmodules").is_file() || Vcs::detect(root) != Vcs::Git {
         return None;
     }
     let recurse = recurse.unwrap_or_else(|| {
@@ -270,6 +271,8 @@ impl Inventory {
         recurse_submodules: Option<bool>,
     ) -> Result<Self> {
         let tracked = submodule_inventory(root, recurse_submodules);
+        let parent_ignores = !crate::git::enclosing_home(root)
+            .is_some_and(|home| home.join(".git").exists() && Vcs::detect(root) != Vcs::Git);
         let installed = crate::git::installed::untracked(root);
         let custom = crate::parser::custom::Registry::load(root);
         let rules = std::sync::Arc::new(ignores(root)?);
@@ -296,6 +299,7 @@ impl Inventory {
             let root_name = root.to_owned();
             let walker = WalkBuilder::new(&physical)
                 .hidden(false)
+                .parents(parent_ignores)
                 .require_git(false)
                 .sort_by_file_name(|a, b| a.cmp(b))
                 .filter_entry(move |entry| {

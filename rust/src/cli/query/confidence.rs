@@ -1,4 +1,5 @@
 use super::*;
+use code_review_graph_rs::git::Vcs;
 
 fn fit(s: &str, cap: usize) -> String {
     let safe = clean(s).split_whitespace().collect::<Vec<_>>().join(" ");
@@ -27,6 +28,9 @@ fn message(prefix: &str, target: &str, suffix: &str) -> String {
 }
 
 fn untracked(conn: &Connection, root: &Path) -> Result<Option<usize>> {
+    if Vcs::detect(root) != Vcs::Git {
+        return Ok(None);
+    }
     let output = std::process::Command::new("git")
         .current_dir(root)
         .args([

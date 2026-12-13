@@ -2,6 +2,7 @@ mod args;
 mod changes;
 mod doctor;
 mod index;
+use code_review_graph_rs::git::Vcs;
 use index::{build, hooks, search, store};
 use reports::{eval, history};
 mod install;
@@ -490,12 +491,7 @@ pub fn dispatch() -> Result<()> {
                 }
                 other => other?,
             };
-            if !full
-                && !report.full
-                && !root
-                    .ancestors()
-                    .any(|dir| dir.join(".git").exists() || dir.join(".svn").exists())
-            {
+            if !full && !report.full && Vcs::detect(&root) == Vcs::None {
                 eprintln!("WARNING: git status failed while discovering working-tree files");
             }
             if !args.quiet {

@@ -371,7 +371,7 @@ pub(in crate::cli) fn serve(
         .enable_all()
         .build()?;
     let code = rt.block_on(async {
-        let roots = Worktrees::new(&root)
+        let roots = Worktrees::new(&root, repo.is_some())
             .await
             .unwrap_or_else(|e| invalid(cmd, e));
         let (tx, rx) = mpsc::channel(16);

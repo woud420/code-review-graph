@@ -1,3 +1,4 @@
+use crate::git::Vcs;
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
@@ -52,11 +53,10 @@ pub(crate) fn untracked(root: &Path) -> HashSet<PathBuf> {
     if installed.is_empty() {
         return installed;
     }
-    if super::svn::working_copy(root) {
-        return HashSet::new();
-    }
-    if !root.ancestors().any(|p| p.join(".git").exists()) {
-        return installed;
+    match Vcs::detect(root) {
+        Vcs::Svn => return HashSet::new(),
+        Vcs::None => return installed,
+        Vcs::Git => {}
     }
     // Use the index, not HEAD. Staging a generated file immediately opts it in.
     let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];

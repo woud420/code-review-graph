@@ -10,6 +10,7 @@ pub(super) mod uninstall;
 use super::changes;
 use anyhow::{Context, Result, ensure};
 use clap::Args;
+use code_review_graph_rs::git::Vcs;
 use plan::Plan;
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -122,6 +123,9 @@ fn instruction(plan: &mut Plan, root: &Path, path: &str, section: &str) -> Resul
 }
 
 fn git_hooks(plan: &mut Plan, root: &Path, binary: &Path) -> Result<()> {
+    if Vcs::detect(root) != Vcs::Git {
+        return Ok(());
+    }
     let Ok((true, path)) = changes::git(root, &["rev-parse", "--git-path", "hooks"]) else {
         return Ok(());
     };

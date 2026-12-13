@@ -13,6 +13,7 @@ mod source;
 mod staging;
 mod yaml;
 
+use crate::git::Vcs;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::Write;
@@ -325,8 +326,9 @@ pub fn index_sources(
         _ => None,
     };
     let stored = metadata(&tx, "git_head_sha")?;
-    let svn = crate::git::svn::working_copy(&root);
-    let has_git = !svn && root.ancestors().any(|p| p.join(".git").exists());
+    let vcs = Vcs::detect(&root);
+    let svn = vcs == Vcs::Svn;
+    let has_git = vcs == Vcs::Git;
     let base = requested.map(str::to_owned).or_else(|| {
         if has_git {
             stored.clone()
@@ -527,7 +529,7 @@ pub fn index_sources(
                     freshness_advanced = true;
                 }
             }
-        } else if let Some(head) = git(&root, &["rev-parse", "--verify", "HEAD"]) {
+        } else if has_git && let Some(head) = git(&root, &["rev-parse", "--verify", "HEAD"]) {
             set_metadata(&tx, "git_head_sha", &head)?;
             freshness_advanced = true;
             if let Some(branch) = git(&root, &["rev-parse", "--abbrev-ref", "HEAD"]) {

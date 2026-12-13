@@ -1,3 +1,5 @@
+mod discovery;
+pub use discovery::{Vcs, enclosing_home, project_root};
 pub(crate) mod installed;
 pub mod svn;
 use anyhow::{Context, Result, bail};
@@ -82,7 +84,11 @@ fn run_command(
     if seconds == 0. {
         return Err(timeout_error(program, seconds, knob));
     }
-    let mut child = Command::new(program)
+    let mut command = Command::new(program);
+    if program == "git" {
+        discovery::bound_search(&mut command, root);
+    }
+    let mut child = command
         .current_dir(root)
         .args(args)
         .stdin(Stdio::null())

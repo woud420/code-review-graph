@@ -9,6 +9,7 @@ use super::affected::Projection;
 use super::review::risk;
 use super::*;
 use crate::cli::{changes, query::is_test};
+use code_review_graph_rs::git::Vcs;
 use std::collections::{HashMap, HashSet};
 
 fn rounded(n: f64) -> f64 {
@@ -308,10 +309,7 @@ pub(in crate::cli) fn print(
     verify: bool,
     details: Option<&str>,
 ) -> Result<()> {
-    if !root
-        .ancestors()
-        .any(|d| d.join(".git").exists() || d.join(".svn").exists())
-    {
+    if Vcs::detect(root) == Vcs::None {
         anyhow::bail!(
             "Error: could not determine the changes: {} is not a git repository.",
             root.display()

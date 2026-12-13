@@ -7,15 +7,8 @@ use std::{
     process::Command,
 };
 
-pub fn project_root(path: &Path) -> Option<PathBuf> {
-    path.ancestors()
-        .find(|dir| {
-            [".git", ".svn", ".code-review-graph"]
-                .iter()
-                .any(|marker| dir.join(marker).exists())
-        })
-        .map(Path::to_path_buf)
-}
+use code_review_graph_rs::git::Vcs;
+pub use code_review_graph_rs::git::project_root;
 
 pub fn database(root: &Path, data_dir: Option<&Path>) -> PathBuf {
     data_dir
@@ -106,6 +99,9 @@ impl Counts {
 }
 
 pub fn git(root: &Path, args: &[&str]) -> String {
+    if Vcs::detect(root) != Vcs::Git {
+        return String::new();
+    }
     Command::new("git")
         .current_dir(root)
         .args(args)
@@ -118,18 +114,11 @@ pub fn git(root: &Path, args: &[&str]) -> String {
 
 pub fn status(root: &Path, conn: &Connection, output_json: bool, quiet: bool) -> Result<()> {
     let stats = Counts::read(conn)?;
-    let vcs = root
-        .ancestors()
-        .find_map(|p| {
-            if p.join(".git").exists() {
-                Some("git")
-            } else if p.join(".svn").exists() {
-                Some("svn")
-            } else {
-                None
-            }
-        })
-        .unwrap_or("none");
+    let vcs = match Vcs::detect(root) {
+        Vcs::Git => "git",
+        Vcs::Svn => "svn",
+        Vcs::None => "none",
+    };
     let branch = (vcs == "git").then(|| git(root, &["rev-parse", "--abbrev-ref", "HEAD"]));
     let sha = (vcs == "git").then(|| git(root, &["rev-parse", "HEAD"]));
     let built_branch = metadata(conn, "git_branch")?;

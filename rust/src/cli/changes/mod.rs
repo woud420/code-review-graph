@@ -1,4 +1,5 @@
 use anyhow::Result;
+use code_review_graph_rs::git::Vcs;
 use std::path::Path;
 
 pub(super) fn git(root: &Path, args: &[&str]) -> Result<(bool, Vec<u8>)> {
@@ -15,7 +16,8 @@ fn scalar(root: &Path, args: &[&str]) -> Result<String> {
     })
 }
 fn resolve_base(root: &Path, base: &str) -> Result<String> {
-    if code_review_graph_rs::git::svn::working_copy(root) {
+    let vcs = Vcs::detect(root);
+    if vcs == Vcs::Svn {
         return Ok(base.to_owned());
     }
     let unknown = || {
@@ -40,8 +42,7 @@ fn resolve_base(root: &Path, base: &str) -> Result<String> {
             }
         }
     }
-    let has_git = root.ancestors().any(|d| d.join(".git").exists());
-    if has_git {
+    if vcs == Vcs::Git {
         for side in resolved
             .split("..")
             .map(|s| s.trim_start_matches('.'))

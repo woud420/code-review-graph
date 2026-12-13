@@ -3,6 +3,7 @@ use super::{
     Writer, begin_edges, embeddings, evidence, file_hashes, hcl, imports::typescript, postprocess,
     replace_edges,
 };
+use crate::git::Vcs;
 use crate::model::ParsedFile;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, Transaction};
@@ -149,11 +150,7 @@ impl Manifest {
         if !affected.is_empty() {
             let paths = self.hashes.keys().cloned().collect();
             let writer = Writer::new(root, staging, &paths)?;
-            if full
-                && !root
-                    .ancestors()
-                    .any(|r| r.join(".git").exists() || r.join(".svn").exists())
-            {
+            if full && Vcs::detect(root) == Vcs::None {
                 crate::graph::discovery::order_unversioned(root, &mut affected)?;
             }
             // Deletions count as updates but cannot occupy a parser worker.

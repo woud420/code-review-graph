@@ -107,8 +107,14 @@ pub(super) struct Worktrees {
     common: PathBuf,
 }
 impl Worktrees {
-    pub(super) async fn new(path: &Path) -> Result<Self> {
+    pub(super) async fn new(path: &Path, explicit: bool) -> Result<Self> {
         let (primary, common) = identity(path).await?;
+        ensure!(
+            explicit
+                || !code_review_graph_rs::git::enclosing_home(path)
+                    .is_some_and(|home| home.starts_with(&primary)),
+            "No Git repository below the home directory. Pass --repo to serve the home repository explicitly."
+        );
         Ok(Self { primary, common })
     }
     pub(super) async fn authorize(&self, path: &str) -> Result<PathBuf> {
