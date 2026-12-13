@@ -94,7 +94,12 @@ pub(super) fn run(conn: &Connection, root: &Path, args: &Value) -> Result<Value>
             json!({"status":"ok","summary":"No changed files detected.","changed_nodes":[],"impacted_nodes":[],"impacted_files":[],"truncated":false,"total_impacted":0}),
         );
     }
-    let mut r = traversal::run(
+    let traverse = if detail == "compact" {
+        traversal::nodes_only
+    } else {
+        traversal::run
+    };
+    let mut r = traverse(
         conn,
         root,
         &paths,
