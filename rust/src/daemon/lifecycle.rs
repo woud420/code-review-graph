@@ -1,9 +1,11 @@
 macro_rules! daemon_log { ($($arg:tt)*) => { super::log(format_args!($($arg)*)) }; }
 use super::config::{Config, Repo, atomic_write, load, lock, log_file};
-use crate::canonical::{self, postprocess::Level};
+use super::{
+    restart::{Backoff, Policy},
+    watch::{self, health_file},
+};
 use anyhow::{Context, Result, bail, ensure};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::json;
 use std::collections::BTreeMap;
 use std::fs::{self, File, TryLockError};
 use std::io::{Read, Write};
@@ -12,23 +14,9 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
-    mpsc,
 };
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-fn now() -> f64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs_f64()
-}
-
-pub(super) fn health_file(home: &Path, repo: &Path) -> PathBuf {
-    let hash = hex::encode(Sha256::digest(repo.to_string_lossy().as_bytes()));
-    home.join("watch-health")
-        .join(format!("{}.json", &hash[..16]))
-}
 
 fn read_pid(home: &Path) -> Option<u32> {
     fs::read_to_string(home.join("daemon.pid"))
@@ -151,8 +139,8 @@ pub(super) fn stop(home: &Path) -> Result<bool> {
 }
 
 struct Worker {
-    path: PathBuf,
     process: Child,
+    started_at: Instant,
 }
 
 impl Drop for Worker {
@@ -182,7 +170,6 @@ fn spawn_watcher(home: &Path, c: &Config, repo: &Repo) -> Result<Worker> {
     let process = cmd
         .arg("--crg-watch-worker")
         .arg(&repo.path)
-        .arg(c.poll.max(1).to_string())
         .env("CRG_HOME", std::path::absolute(home)?)
         .current_dir(&repo.path)
         .stdin(Stdio::piped())
@@ -190,38 +177,82 @@ fn spawn_watcher(home: &Path, c: &Config, repo: &Repo) -> Result<Worker> {
         .stdout(log)
         .spawn()?;
     Ok(Worker {
-        path: repo.path.clone(),
         process,
+        started_at: Instant::now(),
     })
 }
 
-fn reconcile(home: &Path, c: &Config, children: &mut BTreeMap<String, Worker>) -> Result<()> {
-    children.retain(|alias, worker| {
+struct WatchedRepo {
+    path: PathBuf,
+    worker: Option<Worker>,
+    backoff: Backoff,
+}
+
+fn reconcile(
+    home: &Path,
+    c: &Config,
+    children: &mut BTreeMap<String, WatchedRepo>,
+    health_check: Option<&Policy>,
+) -> Result<()> {
+    children.retain(|alias, entry| {
         let keep = c
             .repos
             .iter()
-            .any(|r| &r.alias == alias && r.path == worker.path)
-            && matches!(worker.process.try_wait(), Ok(None));
+            .any(|r| &r.alias == alias && r.path == entry.path);
         if !keep {
-            let _ = fs::remove_file(health_file(home, &worker.path));
+            let _ = fs::remove_file(health_file(home, &entry.path));
         }
         keep
     });
     for repo in &c.repos {
-        if !children.contains_key(&repo.alias) {
-            match spawn_watcher(home, c, repo) {
-                Ok(worker) => {
-                    children.insert(repo.alias.clone(), worker);
-                }
-                Err(e) => {
-                    daemon_log!("WARNING: Could not start watcher '{}': {e:#}", repo.alias);
-                }
+        let entry = match children.entry(repo.alias.clone()) {
+            std::collections::btree_map::Entry::Vacant(slot) => slot.insert(WatchedRepo {
+                path: repo.path.clone(),
+                worker: None,
+                backoff: Backoff::default(),
+            }),
+            std::collections::btree_map::Entry::Occupied(slot) => {
+                let Some(policy) = health_check else {
+                    continue;
+                };
+                let entry = slot.into_mut();
+                let uptime = if let Some(worker) = &mut entry.worker {
+                    if worker.process.try_wait()?.is_none() {
+                        continue;
+                    }
+                    let uptime = worker.started_at.elapsed();
+                    entry.worker = None;
+                    let _ = fs::remove_file(health_file(home, &entry.path));
+                    Some(uptime)
+                } else {
+                    None
+                };
+                let Some((attempt, delay)) = entry.backoff.retry(policy, Instant::now(), uptime)
+                else {
+                    continue;
+                };
+                daemon_log!(
+                    "WARNING: Watcher for '{}' is dead — restarting (attempt {attempt}, next retry no sooner than {delay:.0}s)",
+                    repo.alias
+                );
+                entry
+            }
+        };
+        match spawn_watcher(home, c, repo) {
+            Ok(worker) => entry.worker = Some(worker),
+            Err(e) => {
+                daemon_log!("WARNING: Could not start watcher '{}': {e:#}", repo.alias);
             }
         }
     }
     let state: BTreeMap<_, _> = children
         .iter()
-        .map(|(alias, w)| (alias, json!({"pid":w.process.id(),"path":w.path})))
+        .filter_map(|(alias, entry)| {
+            Some((
+                alias,
+                json!({"pid":entry.worker.as_ref()?.process.id(),"path":entry.path}),
+            ))
+        })
         .collect();
     atomic_write(&home.join("daemon-state.json"), serde_json::to_vec(&state)?)?;
     Ok(())
@@ -266,28 +297,35 @@ fn serve(home: &Path, mut config: Config) -> Result<()> {
     atomic_write(&home.join("daemon.pid"), pid.to_string())?;
     daemon_log!("INFO: Starting daemon '{}'", config.name);
     let mut workers = BTreeMap::new();
-    reconcile(home, &config, &mut workers)?;
+    let policy = Policy::load();
+    reconcile(home, &config, &mut workers, None)?;
     println!("Daemon started — watching {} repo(s)", config.repos.len());
     std::io::stdout().flush()?;
-    let mut next = Instant::now() + Duration::from_secs(config.poll.max(1) as u64);
+    const HEALTH_INTERVAL: Duration = Duration::from_secs(30);
+    let mut next_health = Instant::now() + HEALTH_INTERVAL;
+    let mut next_config = Instant::now() + Duration::from_secs(config.poll.max(1) as u64);
     let mut fingerprint = None;
     while !shutdown.load(Ordering::Relaxed) {
         if fs::read_to_string(home.join("daemon.stop")).ok().as_deref() == Some(token.as_str()) {
             break;
         }
-        if Instant::now() >= next {
+        if Instant::now() >= next_config {
             let bytes = fs::read(home.join("watch.toml")).ok();
             if bytes != fingerprint {
                 match load(home) {
                     Ok(c) => {
                         config = c;
                         fingerprint = bytes;
+                        reconcile(home, &config, &mut workers, None)?;
                     }
                     Err(e) => daemon_log!("WARNING: Could not reload config: {e:#}"),
                 }
             }
-            reconcile(home, &config, &mut workers)?;
-            next = Instant::now() + Duration::from_secs(config.poll.max(1) as u64);
+            next_config = Instant::now() + Duration::from_secs(config.poll.max(1) as u64);
+        }
+        if Instant::now() >= next_health {
+            reconcile(home, &config, &mut workers, Some(&policy))?;
+            next_health = Instant::now() + HEALTH_INTERVAL;
         }
         thread::sleep(Duration::from_millis(75));
     }
@@ -300,62 +338,24 @@ fn serve(home: &Path, mut config: Config) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn worker(home: &Path, repo: &Path, seconds: u64) -> Result<()> {
-    let (closed, stop) = mpsc::channel();
+pub(super) fn worker(repo: &Path) -> Result<()> {
+    let stop = Arc::new(AtomicBool::new(false));
+    let closed = stop.clone();
     thread::spawn(move || {
         let mut buf = [0];
         let _ = std::io::stdin().read(&mut buf);
-        let _ = closed.send(());
+        closed.store(true, Ordering::Relaxed);
     });
-    let health = health_file(home, repo);
-    fs::create_dir_all(health.parent().context("missing health directory")?)?;
-    let db = std::env::var_os("CRG_DATA_DIR")
+    let database = std::env::var_os("CRG_DATA_DIR")
         .filter(|p| !p.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| repo.join(".code-review-graph"))
         .join("graph.db");
-    let mut last_event = Value::Null;
-    let started_at = now();
-    let mut events_seen = 0usize;
-    let mut initial = true;
-    loop {
-        let result = canonical::index(repo, &db, false, Level::Full, false);
-        let ok = match result {
-            Ok(report) => {
-                if report.files_parsed + report.files_deleted > 0 {
-                    if !initial {
-                        last_event = json!(now());
-                        events_seen += report.files_parsed + report.files_deleted;
-                    }
-                    println!(
-                        "Indexed {} changed and {} deleted files",
-                        report.files_parsed, report.files_deleted
-                    );
-                }
-                true
-            }
-            Err(e) => {
-                daemon_log!("WARNING: Could not index {}: {e:#}", repo.display());
-                false
-            }
-        };
-        atomic_write(
-            &health,
-            serde_json::to_vec(
-                &json!({"pid":std::process::id(),"repo":repo,"started_at":started_at,
-            "updated_at":now(),"last_event_at":last_event,"observer_alive":true,"degraded":!ok,
-            "events_seen":events_seen,"watched_paths":1,"dead_threads":[],
-            "phase":"watching","failed_paths":[]}),
-            )?,
-        )?;
-        initial = false;
-        if !matches!(
-            stop.recv_timeout(Duration::from_secs(seconds.max(1))),
-            Err(mpsc::RecvTimeoutError::Timeout)
-        ) {
-            break;
-        }
+    watch::Session {
+        root: repo.to_owned(),
+        database,
+        follow: crate::graph::discovery::follow_links(None),
+        embedding: None,
     }
-    let _ = fs::remove_file(health);
-    Ok(())
+    .run(&stop, None)
 }

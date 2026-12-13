@@ -1,6 +1,8 @@
 mod config;
 mod lifecycle;
-use anyhow::{Context, Result};
+mod restart;
+pub mod watch;
+use anyhow::Result;
 use clap::{Parser, Subcommand};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -81,14 +83,10 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
 
 fn dispatch(args: &[OsString]) -> Result<i32> {
     if args.first().is_some_and(|s| s == "--crg-watch-worker") {
-        let [_, repo, poll] = args else {
+        let [_, repo] = args else {
             anyhow::bail!("invalid watch worker arguments")
         };
-        lifecycle::worker(
-            &config::home()?,
-            Path::new(repo),
-            poll.to_str().context("invalid interval")?.parse()?,
-        )?;
+        lifecycle::worker(Path::new(repo))?;
         return Ok(0);
     }
     let nested = nested();
@@ -275,7 +273,7 @@ fn status(home: &Path) -> Result<()> {
             .as_u64()
             .and_then(|p| u32::try_from(p).ok());
         let alive = pid.is_some_and(lifecycle::alive);
-        let health = json_file(lifecycle::health_file(home, &r.path));
+        let health = json_file(watch::health_file(home, &r.path));
         let watcher = if !alive {
             "dead"
         } else if health.is_null() {
@@ -318,5 +316,5 @@ fn status(home: &Path) -> Result<()> {
 }
 
 pub fn watch_health_path(repo: &std::path::Path) -> anyhow::Result<std::path::PathBuf> {
-    Ok(lifecycle::health_file(&config::home()?, repo))
+    Ok(watch::health_file(&config::home()?, repo))
 }
