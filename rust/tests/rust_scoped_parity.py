@@ -104,6 +104,25 @@ mod checks {
 }
 """,
     }))
+    fixtures.append(("inline_module_collisions", {
+        "Cargo.toml": '[package]\nname="inline_modules"\nversion="0.1.0"\nedition="2021"\n',
+        "src/lib.rs": """mod left {
+    pub fn run() {}
+}
+mod right {
+    pub fn run() {}
+    pub fn only() {}
+}
+struct Worker;
+impl Worker { fn run() {} }
+fn root() {
+    left::run();
+    right::run();
+    right::only();
+    Worker::run();
+}
+""",
+    }))
     count = 0
     with tempfile.TemporaryDirectory(prefix="crg-rust-scoped-") as t:
         data = Path(t).resolve()
@@ -139,9 +158,17 @@ mod checks {
             if name == "inline_names_and_chain":
                 targets = {row[1] for row in results[0] if row[0].endswith("::exercise")}
                 assert "missing" in targets and any(t.endswith("::Parcel.open") for t in targets), targets
+            if name == "inline_module_collisions":
+                ambiguous = [r for r in results[0] if r[1] == "run"]
+                assert len(ambiguous) == 2, ambiguous
+                for row in ambiguous:
+                    assert row[5:7] == ("AMBIGUOUS", "unresolved"), row
+                    assert row[-1]["ambiguous_target_count"] == 2, row
+                direct = {r[1].rsplit("::", 1)[-1] for r in results[0] if r[6] == "direct"}
+                assert direct == {"only", "Worker.run"}, direct
             count += len(results[0])
     print(
-        f"{release_fixtures} upstream Rust fixtures and two Cargo regression fixtures matched {count} call/test edges, confidence and receiver evidence."
+        f"{release_fixtures} upstream Rust fixtures and {len(fixtures)-release_fixtures} Cargo regression fixtures matched {count} call/test edges, confidence and receiver evidence."
     )
 
 

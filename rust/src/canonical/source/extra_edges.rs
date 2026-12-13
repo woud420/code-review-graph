@@ -107,25 +107,7 @@ impl ExtraEdges {
                     }
                 }
                 "mod_item" if node.parent() == Some(root) => {
-                    if let (Some(module), Some(body)) = (
-                        field(node, "name", source),
-                        node.child_by_field_name("body"),
-                    ) {
-                        let mut cursor = body.walk();
-                        for item in body.named_children(&mut cursor) {
-                            if matches!(
-                                item.kind(),
-                                "function_item"
-                                    | "function_signature_item"
-                                    | "enum_item"
-                                    | "trait_item"
-                                    | "struct_item"
-                            ) && let Some(name) = field(item, "name", source)
-                            {
-                                facts.rust_inline.insert(format!("{module}::{name}"));
-                            }
-                        }
-                    }
+                    crate::parser::rust::add_inline_items(node, source, &mut facts.rust_inline);
                 }
                 "impl_item" => {
                     if let (Some(ty), Some(tr)) = (

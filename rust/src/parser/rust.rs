@@ -1,27 +1,42 @@
 use super::syntax::{collision_id, direct_target, field, qualified, record, text};
 use crate::model::{Call, ParsedFile, syntax::Site};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     path::Path,
 };
 use tree_sitter::Node;
+
+fn module_item_name<'s>(node: Node<'_>, source: &'s str) -> Option<&'s str> {
+    match node.kind() {
+        "struct_item"
+        | "enum_item"
+        | "trait_item"
+        | "function_item"
+        | "function_signature_item" => field(node, "name", source),
+        _ => None,
+    }
+}
+
+pub(crate) fn add_inline_items(node: Node<'_>, source: &str, names: &mut BTreeSet<String>) {
+    let (Some(module), Some(body)) = (
+        field(node, "name", source),
+        node.child_by_field_name("body"),
+    ) else {
+        return;
+    };
+    for item in body.named_children(&mut body.walk()) {
+        if let Some(name) = module_item_name(item, source) {
+            names.insert(format!("{module}::{name}"));
+        }
+    }
+}
 
 pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
     let mut file = ParsedFile::default();
     let mut cursor = root.walk();
     file.syntax.rust_module_items = root
         .named_children(&mut cursor)
-        .filter(|node| {
-            matches!(
-                node.kind(),
-                "struct_item"
-                    | "enum_item"
-                    | "trait_item"
-                    | "function_item"
-                    | "function_signature_item"
-            )
-        })
-        .filter_map(|node| field(node, "name", source).map(str::to_owned))
+        .filter_map(|node| module_item_name(node, source).map(str::to_owned))
         .collect();
     let test_file = crate::model::test_file(&path.to_string_lossy(), None);
     let mut names = HashSet::new();
@@ -33,11 +48,11 @@ pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
             site.target = Some(site.raw.clone());
         }
     }
-    resolve_variants(&mut file);
+    resolve_variants(&mut file, root, source);
     file
 }
 
-fn resolve_variants(file: &mut ParsedFile) {
+fn resolve_variants(file: &mut ParsedFile, root: Node<'_>, source: &str) {
     let mut variants = HashMap::new();
     for symbol in &file.symbols {
         if let Some((base, _)) = symbol.name.split_once(":S") {
@@ -50,15 +65,34 @@ fn resolve_variants(file: &mut ParsedFile) {
     if variants.is_empty() {
         return;
     }
+    let inline = std::cell::LazyCell::new(|| {
+        let mut names = BTreeSet::new();
+        for node in root
+            .named_children(&mut root.walk())
+            .filter(|n| n.kind() == "mod_item")
+        {
+            add_inline_items(node, source, &mut names);
+        }
+        names
+    });
     for call in &mut file.calls {
         let scoped;
-        let name = if let Some((ty, method)) = call.callee.split_once("::") {
-            scoped = qualified(ty, method);
-            &scoped
-        } else {
-            &call.callee
+        let name = match call.callee.split_once("::") {
+            // Inline functions share file-level identities, unlike associated methods.
+            Some((module, item))
+                if variants.contains_key(item)
+                    && !file.syntax.rust_module_items.contains(module)
+                    && inline.contains(&call.callee) =>
+            {
+                item
+            }
+            Some((ty, method)) => {
+                scoped = qualified(ty, method);
+                &scoped
+            }
+            None => &call.callee,
         };
-        let Some((&base, candidates)) = variants.get_key_value(name.as_str()) else {
+        let Some((&base, candidates)) = variants.get_key_value(name) else {
             continue;
         };
         call.callee = base.to_owned();
@@ -324,5 +358,32 @@ fn walk(
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         walk(child, source, file, scope, owner, test_file, names);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::parser::parse_file;
+    use std::path::Path;
+
+    #[test]
+    fn only_scoped_calls_to_colliding_inline_items_use_their_variants() {
+        let file = parse_file(
+            Path::new("lib.rs"),
+            "mod left { pub fn run() {} }
+             mod right { pub fn run() {} pub fn only() {} }
+             fn root() {
+                 right::run();
+                 right::only();
+                 external::run();
+             }",
+        )
+        .unwrap();
+        let calls: Vec<_> = file.calls.iter().map(|call| call.callee.as_str()).collect();
+        assert_eq!(calls, ["run", "right::only", "external::run"]);
+        let site = file.syntax.site("root", "run", 4).unwrap();
+        assert!(site.target.is_none());
+        assert_eq!(site.extra["ambiguous_target_count"], 2);
+        assert_eq!(site.extra["collision_endpoint"], "run");
     }
 }
