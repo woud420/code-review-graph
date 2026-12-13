@@ -11,6 +11,24 @@ from canonical_parity import read_graph
 from differential import verify_source
 
 
+def rename_first_member(binary, root, env):
+    # The first directory entry need not be lexicographically first.
+    first = next((root / "app/sub").glob("*.rs"))
+    first.write_text("pub fn replacement() {}\n")
+    summary = subprocess.check_output(
+        [binary, "update", "--repo", root], cwd=root, env=env, text=True, timeout=30
+    )
+    assert "Incremental: 1 files updated" in summary, summary
+    fresh = root.parent / "fresh"
+    subprocess.run(
+        [binary, "build", "--quiet", "--repo", root, "--data-dir", fresh],
+        cwd=root, env=env, check=True, timeout=30,
+    )
+    updated = read_graph(Path(env["CRG_DATA_DIR"]) / "graph.db", root)
+    clean = read_graph(fresh / "graph.db", root)
+    assert updated == clean, [k for k in clean if updated[k] != clean[k]]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary",type=Path,required=True)
@@ -40,6 +58,8 @@ def main():
                 order=conn.execute("SELECT qualified_name FROM nodes WHERE kind='File' ORDER BY id").fetchall()
             assert len(order)==9,order
             obs.append((order,read_graph(db,root)))
+            if name == "native":
+                rename_first_member(binary, root, env)
         assert obs[0][0]==obs[1][0],obs
         for k,wanted in obs[0][1].items(): assert wanted==obs[1][1][k],k
     print("Unversioned Rust tree: file insertion order, all nine graph projections and community names matched")

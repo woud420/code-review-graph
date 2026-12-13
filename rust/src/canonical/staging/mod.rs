@@ -202,7 +202,7 @@ impl Manifest {
             .collect::<rusqlite::Result<_>>()?;
         if !affected.is_empty() {
             if full && Vcs::detect(root) == Vcs::None {
-                crate::graph::discovery::order_unversioned(root, &mut affected)?;
+                crate::graph::discovery::order_unversioned(root, &mut affected, String::as_str)?;
             }
             // Deletions count as updates but cannot occupy a parser worker.
             result.parsed = if full { self.len() } else { affected.len() };

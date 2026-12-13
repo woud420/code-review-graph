@@ -15,9 +15,11 @@ pub(super) fn available() -> bool {
 }
 
 use super::{Edge, Node, patterns::COMMON_WORDS};
+use crate::{canonical::metadata, git::Vcs, graph::discovery::order_unversioned};
 use anyhow::Result;
 use rusqlite::{Transaction, params};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 struct Group {
     description: String,
@@ -156,15 +158,43 @@ impl Group {
     }
 }
 
-fn groups(nodes: &[Node]) -> Vec<Group> {
-    let entities: Vec<_> = nodes
+struct FileMembers<'a> {
+    path: &'a str,
+    members: &'a [usize],
+}
+
+fn restore_build_order(tx: &Transaction<'_>, files: &mut [FileMembers<'_>]) -> Result<()> {
+    if metadata(tx, "last_build_type")?.as_deref() != Some("incremental") {
+        return Ok(());
+    }
+    // Reinserted files move to the end of rowid order. Ties use the first
+    // occurrence, so both sorts must preserve parser order within each file.
+    if let Some(root) = metadata(tx, "repo_root")?.as_deref().map(Path::new)
+        && Vcs::detect(root) == Vcs::None
+    {
+        return order_unversioned(root, files, |file| file.path);
+    }
+    files.sort_by_key(|file| file.path);
+    Ok(())
+}
+
+fn groups(tx: &Transaction<'_>, nodes: &[Node]) -> Result<Vec<Group>> {
+    let symbols: Vec<_> = nodes
         .iter()
         .enumerate()
-        .filter(|(_, n)| n.kind != "File")
+        .filter_map(|(i, node)| (node.kind != "File").then_some(i))
         .collect();
-    let paths: Vec<Vec<&str>> = entities
+    let mut files: Vec<_> = symbols
+        .chunk_by(|&a, &b| nodes[a].file == nodes[b].file)
+        .map(|members| FileMembers {
+            path: &nodes[members[0]].file,
+            members,
+        })
+        .collect();
+    restore_build_order(tx, &mut files)?;
+    let paths: Vec<Vec<&str>> = files
         .iter()
-        .map(|(_, n)| n.file.split('/').filter(|s| !s.is_empty()).collect())
+        .map(|file| file.path.split('/').filter(|s| !s.is_empty()).collect())
         .collect();
     let shortest = paths
         .iter()
@@ -183,7 +213,7 @@ fn groups(nodes: &[Node]) -> Vec<Group> {
     for depth in 1..=max.max(1) {
         let mut map: HashMap<String, usize> = HashMap::new();
         assigned.clear();
-        for ((i, _), parts) in entities.iter().zip(&paths) {
+        for (file, parts) in files.iter().zip(&paths) {
             let directories = &parts[common..parts.len() - 1];
             let key = if directories.is_empty() {
                 let name = parts.last().unwrap();
@@ -195,7 +225,7 @@ fn groups(nodes: &[Node]) -> Vec<Group> {
                 assigned.push((key, Vec::new()));
                 assigned.len() - 1
             });
-            assigned[group].1.push(*i);
+            assigned[group].1.extend_from_slice(file.members);
         }
         if assigned
             .iter()
@@ -206,11 +236,11 @@ fn groups(nodes: &[Node]) -> Vec<Group> {
             break;
         }
     }
-    assigned
+    Ok(assigned
         .into_iter()
         .filter(|(_, members)| members.len() >= 2)
         .map(|(key, m)| Group::new(format!("Directory-based community: {key}"), m, nodes))
-        .collect()
+        .collect())
 }
 
 fn dedupe(groups: &mut [Group]) {
@@ -262,10 +292,10 @@ pub(super) fn store(tx: &Transaction<'_>, nodes: &[Node], edges: &[Edge]) -> Res
     #[cfg(crg_native_igraph)]
     let (detector, mut groups) = match partition {
         Some(groups) => ("leiden", groups),
-        None => ("file", groups(nodes)),
+        None => ("file", groups(tx, nodes)?),
     };
     #[cfg(not(crg_native_igraph))]
-    let (detector, mut groups) = ("file", groups(nodes));
+    let (detector, mut groups) = ("file", groups(tx, nodes)?);
     dedupe(&mut groups);
     let membership: HashMap<_, _> = groups
         .iter()

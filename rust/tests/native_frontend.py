@@ -1,4 +1,4 @@
-"""Native search, JSX call ownership, entry points and Helm dependency regressions."""
+"""Native search, JSX call ownership, communities, entry points and Helm regressions."""
 import argparse
 import json
 import os
@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import tempfile
 
+from canonical_parity import read_graph
 from differential import git
 
 
@@ -92,6 +93,38 @@ export const total = rows => rows.length;
     assert "unusedHelper" in dead and not {"handleSave", "save"} & dead, dead
 
 
+def tsx_communities(project):
+    # Exercise directory grouping even on hosts with optional Leiden support.
+    project.env["CRG_IGRAPH_LIBRARY"] = str(project.data / "absent")
+    cart = """function subtotal() { return 42; }
+export function Cart() { return <p>{subtotal()}</p>; }
+"""
+    project.write("app/cart.tsx", cart)
+    project.write("app/order.tsx", """function discount() { return 10; }
+export function Order() { return <p>{discount()}</p>; }
+""")
+    project.write("lib/tax.ts", "export function tax() { return 5; }\n")
+    project.run("build", "-q")
+
+    for helper in ("total", "subtotal"):
+        project.write("app/cart.tsx", cart.replace("subtotal", helper))
+        # Each clean build registers its data directory for subsequent commands.
+        summary = project.run("update", "--data-dir", project.data)
+        assert "Incremental: 1 files updated" in summary, summary
+        fresh = project.data.parent / helper
+        project.run("build", "-q", "--data-dir", fresh)
+        updated = read_graph(project.data / "graph.db", project.root)
+        clean = read_graph(fresh / "graph.db", project.root)
+        for group, expected in clean.items():
+            actual = updated[group]
+            assert actual == expected, (helper, group, actual - expected, expected - actual)
+        names = project.rows("SELECT name, size FROM communities")
+        assert names == [(f"app-{helper}", 4)], names
+        project.run("postprocess", "--data-dir", project.data)
+        refreshed = read_graph(project.data / "graph.db", project.root)
+        assert refreshed["communities"] == clean["communities"]
+
+
 def flows(project):
     project.write("Checkout.tsx", """function CheckoutForm() { return <form />; }
 export function CheckoutPage() { return <CheckoutForm />; }
@@ -165,7 +198,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--binary", type=Path, required=True)
     binary = parser.parse_args().binary.resolve()
-    for case in (search, callbacks, flows, helm):
+    for case in (search, callbacks, tsx_communities, flows, helm):
         with tempfile.TemporaryDirectory() as name:
             case(Project(binary, Path(name).resolve()))
             print(f"{case.__name__} passed")

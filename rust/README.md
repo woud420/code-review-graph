@@ -152,6 +152,13 @@ specifies the expected type and span changes in the pinned fixtures. These
 inputs go through the reference writer before comparing graph projections.
 The released CLI contract still runs against the unmodified Python package.
 
+Directory-based communities break naming ties in clean-build file order, preserving
+declaration order within each file. The TSX and unversioned fixtures compare all
+nine graph projections after an edit with a fresh build. The C/C++ and Spring
+event fixtures also build a fresh Python graph because Python's incremental
+labels can follow insertion order. The gate checks that only names differ
+between the Python graphs and requires Rust to match the clean graph exactly.
+
 Go keeps package and lexical evidence in the private cache where possible to preserve the released metadata contract. The Go comparison still uses merged Python. Native tests cover the additional behavior from #1263. Run `make compare-language_resolution_parity` to adopt a merged Python database, delete and restore definitions, compare incremental updates against fresh native builds, and check CLI and MCP answers.
 
 The runtime comparisons cover serial and parallel parsing, mixed-edge impact scores, MCP timeouts and recovery, cache invalidation, watch plans and real daemon worker exits. Run `make compare-parser_settings_parity compare-impact_engines_parity compare-timeout_parity compare-embedding_parity compare-watch_settings_parity` to focus on these cases. The daemon comparison waits for three 30-second health checks. The macOS embeddings job also compares cached searches against the reference with NumPy installed.

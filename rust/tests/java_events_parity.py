@@ -11,7 +11,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from canonical_parity import read_graph
+from canonical_parity import clean_update_reference, read_graph
 from differential import git, new_repo
 from mcp_contract import WireClient
 from public_parity import pinned_reference
@@ -131,7 +131,10 @@ class Plain {
                     reports,
                 )
                 graphs = [read_graph(db, repo) for db in data]
-                for key, expected in graphs[0].items():
+                reference = graphs[0]
+                if stage not in ("raw", "full"):
+                    reference = clean_update_reference(source, repo, env, reference)
+                for key, expected in reference.items():
                     got = graphs[1][key]
                     assert expected == got, (
                         stage,

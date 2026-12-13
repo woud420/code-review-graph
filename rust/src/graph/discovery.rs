@@ -380,15 +380,21 @@ impl Inventory {
 
 // With no VCS manifest the reference inserts each directory's files in scandir
 // order. Equal-frequency community labels use the first member as a tie-breaker.
-pub(crate) fn order_unversioned(root: &Path, files: &mut [String]) -> Result<()> {
+pub(crate) fn order_unversioned<T>(
+    root: &Path,
+    files: &mut [T],
+    file_path: impl Fn(&T) -> &str,
+) -> Result<()> {
     let mut needed = BTreeSet::new();
     for file in files.iter() {
-        for dir in Path::new(file)
+        for dir in Path::new(file_path(file))
             .ancestors()
             .skip(1)
             .take_while(|d| d.starts_with(root))
         {
-            needed.insert(dir.to_path_buf());
+            if !needed.insert(dir) {
+                break;
+            }
         }
     }
     let children = |dir: &Path| -> Result<(Vec<PathBuf>, Vec<PathBuf>)> {
@@ -396,7 +402,7 @@ pub(crate) fn order_unversioned(root: &Path, files: &mut [String]) -> Result<()>
         let mut entries = Vec::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            if needed.contains(&path) {
+            if needed.contains(path.as_path()) {
                 dirs.push(path);
             } else {
                 entries.push(path);
@@ -422,6 +428,11 @@ pub(crate) fn order_unversioned(root: &Path, files: &mut [String]) -> Result<()>
         .enumerate()
         .map(|(i, p)| (p, i))
         .collect();
-    files.sort_by_key(|p| positions.get(Path::new(p)).copied().unwrap_or(usize::MAX));
+    files.sort_by_cached_key(|file| {
+        positions
+            .get(Path::new(file_path(file)))
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
     Ok(())
 }

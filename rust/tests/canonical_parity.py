@@ -13,6 +13,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 import tempfile
 
@@ -56,6 +57,33 @@ def read_graph(path, root):
                 rows[key] += 1
             result[group] = rows
     return result
+
+
+def clean_update_reference(source, root, env, incremental):
+    """Require Python's clean labels and verify that only labels differ on update."""
+    with tempfile.TemporaryDirectory(prefix="crg-clean-") as tmp:
+        options = dict(
+            env, PYTHONPATH=str(source), PYTHONDONTWRITEBYTECODE="1", PYTHONHASHSEED="0",
+            CRG_SERIAL_PARSE="1", CRG_HOME=str(Path(tmp) / "home"), CRG_DATA_DIR=tmp,
+        )
+        subprocess.run(
+            [sys.executable, "-m", "code_review_graph", "build", "--repo", root, "-q"],
+            cwd=root, env=options, check=True, timeout=120,
+        )
+        clean = read_graph(Path(tmp) / "graph.db", root)
+
+    def membership(rows):
+        return Counter(tuple(json.loads(row)[1:]) for row in rows.elements())
+
+    for group, rows in incremental.items():
+        if group == "communities":
+            assert membership(rows) == membership(clean[group]), "Python community membership or metadata changed"
+            changed = (rows - clean[group]).total()
+            if changed:
+                print(f"Python update changed labels for {changed} members. Checking Rust against clean Python.")
+        else:
+            assert rows == clean[group], ("Python update differs from rebuild", group)
+    return clean
 
 
 def check_rust_delta(root, merged, lexical):

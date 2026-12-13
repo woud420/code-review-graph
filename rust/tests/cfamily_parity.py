@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from canonical_parity import read_graph
+from canonical_parity import clean_update_reference, read_graph
 from language_reference import language_reference
 from differential import git, new_repo, verify_source
 
@@ -75,7 +75,8 @@ def main():
         new_repo(root, files)
         source = language_reference(source, temp)
         env = {k:v for k,v in os.environ.items() if not k.startswith(("CRG_", "FASTMCP_", "PYTHON"))}
-        env.update(CRG_SERIAL_PARSE="1", CRG_HOME=str(temp/"home"), PYTHONDONTWRITEBYTECODE="1")
+        env.update(CRG_SERIAL_PARSE="1", CRG_HOME=str(temp/"home"), PYTHONDONTWRITEBYTECODE="1",
+                   PYTHONHASHSEED="0")
         for command in ("build", "update"):
             if command == "update":
                 (root/"sample.hh").unlink()
@@ -95,7 +96,10 @@ def main():
                     if command == "build" and post == "none":
                         assertions(directory/"graph.db",root)
                     graphs.append(read_graph(directory/"graph.db",root))
-                for group, expected in graphs[0].items():
+                reference = graphs[0]
+                if command == "update" and post == "full":
+                    reference = clean_update_reference(source, root, env, reference)
+                for group, expected in reference.items():
                     actual=graphs[1][group]
                     missing, extra=expected-actual,actual-expected
                     name=f"{command}/{post}/{group}"
