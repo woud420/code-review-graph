@@ -78,13 +78,13 @@ impl Input<'_> {
                 types = children(list);
             }
             for t in types {
-                let base = base_type(text(t, s));
+                let base = text(t, s);
                 self.edge(
                     "INHERITS",
                     class,
                     base,
                     n,
-                    json!({"java_type":self.type_identity(base,false)}),
+                    json!({"java_type":self.type_identity(base,true)}),
                 );
             }
         }
@@ -167,7 +167,7 @@ impl Input<'_> {
     ) {
         let s = self.source;
         let names = annotation_names(n, s);
-        if n.kind() == "constructor_declaration" {
+        if is_constructor(n) {
             extra["java_constructor"] = json!(true);
             if inject(&names) {
                 for p in n

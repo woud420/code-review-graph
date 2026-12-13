@@ -9,6 +9,7 @@ import tempfile
 
 from canonical_parity import read_graph
 from differential import new_repo, verify_source
+from proposal_reference import proposal_reference
 
 
 EXTENSIONS = {".rs", ".js", ".jsx", ".ts", ".tsx", ".sh", ".bash", ".zsh", ".ksh", ".sql", ".yml", ".yaml", ".tf", ".hcl", ".rb"}
@@ -36,7 +37,7 @@ def compare(directory, upstream, binary):
         data = directory / label
         options = dict(env, CRG_DATA_DIR=str(data))
         if label == "python":
-            options["PYTHONPATH"] = str(upstream)
+            options["PYTHONPATH"] = str(proposal_reference(upstream, directory, 1256))
         subprocess.run([*command, "build", "--quiet", "--repo", str(root)], cwd=root, env=options, check=True)
         results.append(read_graph(data / "graph.db", root))
     return results

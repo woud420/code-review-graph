@@ -84,9 +84,22 @@ The [environment variables](../README.md#environment-variables) apply to the nat
 
 `CRG_TOOL_TIMEOUT` bounds the wait for read-only graph calls. A timed-out worker can finish in the background. The server discards its result. Builds, postprocessing, embedding, wiki generation and refactor application always run to completion.
 
+## Language resolution on this branch
+
+- [Go package calls](https://github.com/tirth8205/code-review-graph/pull/1263) link bare functions across files with the same directory and package. Local bindings, build constraints and test-only declarations limit which targets are eligible. Duplicate candidates remain ambiguous.
+- [JavaScript and TypeScript constructors](https://github.com/tirth8205/code-review-graph/pull/1256) contribute callers and test coverage for static names, imports and namespace members. A dynamic expression or an unbound runtime built-in does not establish a project reference.
+- [Java records](https://github.com/tirth8205/code-review-graph/pull/1247) own their methods, nested records and compact constructors. Calls inside a compact constructor belong to that constructor.
+- Rust calls to same-named functions in different inline modules retain the ambiguity reported by merged upstream.
+
+Run `code-review-graph update --repo .` once to refresh an existing native index. The public SQLite schema stays at v15. Updating an index created with the full grammar pack still requires that pack.
+
 ## Verification
 
-This branch previews four unmerged upstream proposals. The gate checks the [registered stdio transport](https://github.com/tirth8205/code-review-graph/pull/1239) against the released HTTP behavior and the [external review directory](https://github.com/tirth8205/code-review-graph/pull/1248) against the released `CRG_DATA_DIR` behavior. Their help pages and the additional flag are reported separately. Native tests cover [home-directory discovery](https://github.com/tirth8205/code-review-graph/pull/1264) and [dotted TypeScript configuration names](https://github.com/tirth8205/code-review-graph/pull/1200).
+The gate checks the [registered stdio transport](https://github.com/tirth8205/code-review-graph/pull/1239) against the released HTTP behavior and the [external review directory](https://github.com/tirth8205/code-review-graph/pull/1248) against the released `CRG_DATA_DIR` behavior. Their help pages and the additional flag are reported separately. Native tests cover [home-directory discovery](https://github.com/tirth8205/code-review-graph/pull/1264) and [dotted TypeScript configuration names](https://github.com/tirth8205/code-review-graph/pull/1200).
+
+The default reference is merged Python. The Java corpus uses the parser from [#1247](https://github.com/tirth8205/code-review-graph/commit/6c28fca8a5ddfd294fa6bd5b13228f661f597fc8). The multilingual and script fixture comparisons use [#1256](https://github.com/tirth8205/code-review-graph/commit/010ce86332d6b74bb931852dfaef08c67747001c). These tests apply the upstream diffs from `rust/tests/proposals` to temporary copies of the verified package and check each resulting parser by SHA-256. The reference checkout stays unchanged. The patches and Python tests are excluded from native archives.
+
+Go keeps package and lexical evidence in the private cache where possible to preserve the released metadata contract. The Go comparison still uses merged Python. Native tests cover the additional behavior from #1263. Run `make compare-language_resolution_parity` to adopt a merged Python database, delete and restore definitions, compare incremental updates against fresh native builds, and check CLI and MCP answers.
 
 The runtime comparisons cover serial and parallel parsing, mixed-edge impact scores, MCP timeouts and recovery, cache invalidation, watch plans and real daemon worker exits. Run `make compare-parser_settings_parity compare-impact_engines_parity compare-timeout_parity compare-embedding_parity compare-watch_settings_parity` to focus on these cases. The daemon comparison waits for three 30-second health checks. The macOS embeddings job also compares cached searches against the reference with NumPy installed.
 

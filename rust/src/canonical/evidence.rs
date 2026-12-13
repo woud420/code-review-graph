@@ -1,5 +1,5 @@
 use super::{Source, import_target, qualified};
-use crate::model::{Import, ParsedFile, PythonReceiver, PythonType};
+use crate::model::{Import, ParsedFile, PythonReceiver, PythonType, syntax::receiver_type};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
@@ -329,15 +329,17 @@ impl<'a> CallEvidence<'a> {
             }
             return meta;
         }
-        if self.source.language == "go" {
-            return self.facts.go.evidence(caller, raw, line);
-        }
-        if self.source.language == "bash" {
-            return if bound.is_some_and(|(file, _)| file != self.file) {
-                json!({"bare_call_target":raw})
-            } else {
-                Value::Null
-            };
+        if matches!(self.source.language, "bash" | "go") {
+            if bound.is_some_and(|(file, _)| file != self.file) {
+                return json!({"bare_call_target":raw});
+            }
+            if self.source.language == "go" {
+                let go = &self.facts.go;
+                return go
+                    .ambiguity(raw, self.root)
+                    .unwrap_or_else(|| go.evidence(caller, raw, line));
+            }
+            return Value::Null;
         }
         if self.source.language != "python" {
             if let Some((receiver, _)) = raw.rsplit_once('.') {
@@ -407,10 +409,10 @@ impl<'a> CallEvidence<'a> {
         let direct = site
             .declared
             .as_deref()
-            .and_then(base_type)
+            .and_then(receiver_type)
             .map(|t| (t, "typed_receiver"))
             .or_else(|| match &site.binding {
-                Some(PythonType::Parameter(ty)) => base_type(ty).map(|t| (t, "typed_receiver")),
+                Some(PythonType::Parameter(ty)) => receiver_type(ty).map(|t| (t, "typed_receiver")),
                 _ => name
                     .filter(|n| {
                         n.chars().next().is_some_and(char::is_uppercase)
@@ -462,58 +464,9 @@ fn class(name: &str) -> Value {
 }
 
 fn annotation(ty: &str, parameter: bool) -> Value {
-    base_type(ty)
+    receiver_type(ty)
         .map(class)
         .unwrap_or_else(|| json!({"receiver_binding":if parameter {"unknown"}else{"builtin"}}))
-}
-
-fn base_type(mut ty: &str) -> Option<&str> {
-    for _ in 0..4 {
-        ty = ty.trim().trim_start_matches(['\'', '"']);
-        let raw = ty
-            .split(|c: char| c != '.' && c != '_' && !c.is_alphanumeric())
-            .next()?;
-        let name = raw.rsplit('.').next()?;
-        if matches!(name, "Optional" | "Annotated" | "Type") {
-            ty = ty.split_once('[')?.1;
-            continue;
-        }
-        return (!matches!(
-            name,
-            "" | "Array"
-                | "Collection"
-                | "Dict"
-                | "Iterable"
-                | "List"
-                | "Map"
-                | "Mapping"
-                | "MutableList"
-                | "MutableMap"
-                | "MutableMapping"
-                | "ReadonlyArray"
-                | "Sequence"
-                | "Set"
-                | "Tuple"
-                | "Union"
-                | "dict"
-                | "frozenset"
-                | "list"
-                | "set"
-                | "tuple"
-                | "None"
-                | "bool"
-                | "boolean"
-                | "float"
-                | "int"
-                | "number"
-                | "str"
-                | "string"
-                | "unknown"
-                | "void"
-        ))
-        .then_some(name);
-    }
-    None
 }
 
 #[cfg(test)]

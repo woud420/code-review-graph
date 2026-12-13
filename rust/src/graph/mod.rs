@@ -1,6 +1,7 @@
 mod csharp;
 mod csharp_index;
 pub mod discovery;
+mod go;
 mod java;
 mod php;
 mod python;
@@ -19,7 +20,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 16 } else { 15 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 18 } else { 17 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
@@ -409,6 +410,7 @@ impl Module {
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Binding {
     Local,
+    Imported,
     Exported,
 }
 
@@ -495,9 +497,19 @@ impl Resolver {
     }
 
     fn resolve_binding(&self, origin: &str, name: &str, line: usize) -> Option<Target> {
+        self.resolve_from(Binding::Local, origin, name, line)
+    }
+
+    fn resolve_from(
+        &self,
+        start: Binding,
+        origin: &str,
+        name: &str,
+        line: usize,
+    ) -> Option<Target> {
         // A barrel can both traverse a cycle and reach the same declaration by
         // different routes. Track lookup states and compare terminal identities.
-        let mut pending = vec![(Binding::Local, origin.to_owned(), name.to_owned())];
+        let mut pending = vec![(start, origin.to_owned(), name.to_owned())];
         let mut seen = HashSet::new();
         let mut resolved = None;
         while let Some(state) = pending.pop() {
@@ -508,8 +520,10 @@ impl Resolver {
             let module = &self.modules[&file];
             let (head, tail) = name.split_once('.').unwrap_or((&name, ""));
             match binding {
-                Binding::Local => {
-                    if let Some(count) = module.symbol_counts.get(&name) {
+                Binding::Local | Binding::Imported => {
+                    if binding == Binding::Local
+                        && let Some(count) = module.symbol_counts.get(&name)
+                    {
                         let target = (file, name);
                         if *count != 1 || resolved.as_ref().is_some_and(|other| other != &target) {
                             return None;
@@ -628,19 +642,6 @@ impl Resolver {
         if let Some(site) = self.modules[file].facts.cfamily.site(caller, name, line) {
             return site.target.as_ref().map(|n| (file.into(), n.clone()));
         }
-        if crate::parser::has_extension(file, "go") {
-            let module = &self.modules[file];
-            if module
-                .facts
-                .go
-                .selector(caller, name, line)
-                .is_some_and(|s| !s.own)
-            {
-                return None;
-            }
-            return (module.symbol_counts.get(name) == Some(&1))
-                .then(|| (file.into(), name.into()));
-        }
         if let Some((class, method)) = name.rsplit_once('.')
             && !self.modules[file].facts.typescript.bases.is_empty()
         {
@@ -742,7 +743,12 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
          DO UPDATE SET occurrences=occurrences+excluded.occurrences,
                        property_read=property_read OR excluded.property_read",
     )?;
+    let packages = go::Packages::collect(&resolver.modules);
+    let mut constructors = BTreeMap::new();
     for (file, module) in &resolver.modules {
+        let go_bindings = crate::parser::has_extension(file, "go")
+            .then(|| packages.bindings(tx, file, module))
+            .transpose()?;
         let mut add = |caller: &str,
                        raw: &str,
                        target: Target,
@@ -765,9 +771,27 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
             Ok(())
         };
         let mut unbound = HashMap::new();
-        for call in &module.facts.calls {
+        let mut imported = None;
+        for (index, call) in module.facts.calls.iter().enumerate() {
             if (call.caller == MODULE || module.symbol_counts.get(&call.caller) == Some(&1))
-                && let Some(target) = resolver.resolve(file, &call.caller, &call.callee, call.line)
+                && let Some(target) = match &go_bindings {
+                    Some(bindings) => bindings.resolve(index, call),
+                    None if let Some(Some(specifier)) =
+                        module.facts.typescript.constructor_modules.get(&index) =>
+                    {
+                        let target =
+                            resolver.resolve_from(Binding::Imported, file, &call.callee, call.line);
+                        let fallback = if target.is_none() {
+                            resolver.module_path(file, specifier)
+                        } else {
+                            None
+                        };
+                        let hash = imported.get_or_insert_with(blake3::Hasher::new);
+                        serde_json::to_writer(hash, &(index, &target, fallback))?;
+                        target
+                    }
+                    None => resolver.resolve(file, &call.caller, &call.callee, call.line),
+                }
             {
                 add(&call.caller, &call.callee, target, call.line, 1, false)?;
             } else if !module.facts.python.members.is_empty() {
@@ -775,6 +799,9 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
                     .entry((call.caller.as_str(), call.callee.as_str(), call.line))
                     .or_insert(0) += 1i64;
             }
+        }
+        if let Some(hash) = imported {
+            constructors.insert(file, hash.finalize().to_hex().to_string());
         }
         for member in &module.facts.python.members {
             if let Some((target, getter)) = resolver.python_member(file, member) {
@@ -792,6 +819,13 @@ fn resolve_graph(tx: &Transaction<'_>, projects: &csharp_index::Projects) -> Res
             }
         }
     }
+    tx.execute(
+        "INSERT OR REPLACE INTO metadata(key,value) VALUES(?,?)",
+        params![
+            crate::model::typescript::CONSTRUCTOR_BINDINGS,
+            serde_json::to_string(&constructors)?
+        ],
+    )?;
     Ok(())
 }
 

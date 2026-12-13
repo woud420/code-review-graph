@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub(crate) const CONSTRUCTOR_BINDINGS: &str = "rust_constructor_bindings";
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct TypeScriptFacts {
     #[serde(default)]
@@ -13,6 +15,8 @@ pub struct TypeScriptFacts {
     pub bases: BTreeMap<String, Vec<String>>,
     pub references: Vec<(String, String, usize)>,
     pub members: Vec<(String, String, usize, Value)>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub constructor_modules: BTreeMap<usize, Option<String>>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

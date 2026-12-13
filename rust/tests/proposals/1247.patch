@@ -1,0 +1,24 @@
+Source: https://github.com/tirth8205/code-review-graph/commit/6c28fca8a5ddfd294fa6bd5b13228f661f597fc8
+License: MIT (see rust/LICENSE)
+
+diff --git a/code_review_graph/parser.py b/code_review_graph/parser.py
+index 5b0726f..41af66f 100644
+--- a/code_review_graph/parser.py
++++ b/code_review_graph/parser.py
+@@ -1470 +1470,4 @@ _CLASS_TYPES: dict[str, list[str]] = {
+-    "java": ["class_declaration", "interface_declaration", "enum_declaration"],
++    "java": [
++        "class_declaration", "interface_declaration", "enum_declaration",
++        "record_declaration",
++    ],
+@@ -1573 +1576,4 @@ _FUNCTION_TYPES: dict[str, list[str]] = {
+-    "java": ["method_declaration", "constructor_declaration"],
++    "java": [
++        "method_declaration", "constructor_declaration",
++        "compact_constructor_declaration",
++    ],
+@@ -17093 +17099,3 @@ class CodeParser:
+-        if language == "java" and child.type == "constructor_declaration":
++        if language == "java" and child.type in (
++            "constructor_declaration", "compact_constructor_declaration",
++        ):

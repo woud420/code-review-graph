@@ -14,6 +14,16 @@ pub(in crate::canonical) fn script(language: &str) -> bool {
     matches!(language, "javascript" | "typescript" | "tsx" | "vue")
 }
 
+pub(in crate::canonical) fn constructor_sites(facts: &ParsedFile) -> HashSet<(&str, &str, usize)> {
+    facts
+        .typescript
+        .constructor_modules
+        .keys()
+        .filter_map(|&index| facts.calls.get(index))
+        .map(|call| (call.caller.as_str(), call.callee.as_str(), call.line))
+        .collect()
+}
+
 pub(in crate::canonical) fn dependents(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TEMP TABLE script_changes(file TEXT PRIMARY KEY)")?;
     let mut roots = tx.prepare(
@@ -71,6 +81,37 @@ pub(in crate::canonical) fn dependents(tx: &Transaction<'_>) -> Result<()> {
 }
 
 impl Writer<'_> {
+    // Re-exports have no public import edge. Compare the actual bindings from
+    // the staged resolver with the last successfully committed public graph.
+    pub(in crate::canonical) fn rebind_constructors(
+        &self,
+        tx: &Transaction<'_>,
+        full: bool,
+    ) -> Result<()> {
+        use crate::canonical::{metadata, set_metadata};
+        use crate::model::typescript::CONSTRUCTOR_BINDINGS;
+
+        let current = metadata(self.staging, CONSTRUCTOR_BINDINGS)?.unwrap_or_default();
+        let previous = metadata(tx, CONSTRUCTOR_BINDINGS)?.unwrap_or_default();
+        if current == previous {
+            return Ok(());
+        }
+        if !full && !current.is_empty() {
+            let prior: BTreeMap<String, String> = if previous.is_empty() {
+                BTreeMap::new()
+            } else {
+                serde_json::from_str(&previous)?
+            };
+            let mut add = tx.prepare("INSERT OR IGNORE INTO affected VALUES(?)")?;
+            for (file, fingerprint) in serde_json::from_str::<BTreeMap<String, String>>(&current)? {
+                if prior.get(&file) != Some(&fingerprint) {
+                    add.execute([self.root.join(file).to_string_lossy()])?;
+                }
+            }
+        }
+        set_metadata(tx, CONSTRUCTOR_BINDINGS, &current)
+    }
+
     fn script_module(&self, file: &str, specifier: &str) -> Option<String> {
         import_target(file, specifier, "typescript", self.paths).or_else(|| {
             self.ts_paths

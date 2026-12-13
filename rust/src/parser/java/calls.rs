@@ -1,13 +1,16 @@
 use super::*;
-use crate::model::{Call, syntax::Site};
+use crate::model::{
+    Call,
+    syntax::{Site, receiver_type},
+};
 
-impl Input<'_> {
+impl<'s> Input<'s> {
     pub(super) fn collect_calls(
         &mut self,
         n: Node<'_>,
         class: &str,
         caller: &str,
-        vars: &mut HashMap<String, String>,
+        vars: &mut Bindings<'s>,
     ) {
         let s = self.source;
         if named_type(n) {
@@ -31,16 +34,7 @@ impl Input<'_> {
                 })
                 .map(|sym| sym.name.clone())
                 .unwrap_or(identity);
-            let mut locals = HashMap::new();
-            for p in n
-                .child_by_field_name("parameters")
-                .into_iter()
-                .flat_map(children)
-            {
-                if let (Some(name), Some(t)) = (field(p, "name", s), field(p, "type", s)) {
-                    locals.insert(name.into(), base_type(t).into());
-                }
-            }
+            let mut locals = parameters(n, s).collect();
             for c in children(n) {
                 self.collect_calls(c, class, &caller, &mut locals);
             }
@@ -54,7 +48,7 @@ impl Input<'_> {
                 .filter(|c| c.kind() == "variable_declarator")
             {
                 if let Some(name) = field(d, "name", s) {
-                    vars.insert(name.into(), base_type(t).into());
+                    vars.insert(name, t);
                 }
             }
         }
@@ -79,13 +73,7 @@ impl Input<'_> {
             self.collect_calls(c, class, caller, vars);
         }
     }
-    fn record_call(
-        &mut self,
-        n: Node<'_>,
-        class: &str,
-        caller: &str,
-        vars: &HashMap<String, String>,
-    ) {
+    fn record_call(&mut self, n: Node<'_>, class: &str, caller: &str, vars: &Bindings<'s>) {
         let s = self.source;
         let reference = n.kind() == "method_reference";
         let constructor = n.kind() == "object_creation_expression";
@@ -116,19 +104,28 @@ impl Input<'_> {
         let mut target = None;
         if let Some(r) = receiver {
             extra["receiver"] = json!(r);
+            let member_type = || self.fields.get(class)?.get(r).copied();
             let ty = if r == "this" {
                 Some(class)
+            } else if obj.is_some_and(|o| o.kind() == "field_access") {
+                member_type()
             } else {
-                vars.get(r)
-                    .or_else(|| self.fields.get(&(class.into(), r.into())))
-                    .map(String::as_str)
+                vars.get(r).copied().or_else(member_type)
             };
             if let Some(t) = ty {
-                let member = qualified(t, method);
+                let member = qualified(base_type(t), method);
                 if self.file.syntax.declarations.contains_key(&member) {
-                    extra["receiver_type"] = json!(t);
+                    extra["receiver_type"] = json!(base_type(t));
                     extra["receiver_resolution"] = json!("typed_receiver");
                     target = Some(member);
+                } else if r != "this"
+                    && !t.ends_with("[]")
+                    && let Some(name) = receiver_type(t)
+                    && name != "var"
+                    && !self.type_parameters.contains(name)
+                {
+                    extra["receiver_type"] = json!(name);
+                    extra["receiver_resolution"] = json!("typed_receiver_unresolved");
                 }
             }
         }

@@ -11,9 +11,10 @@ import tempfile
 
 from canonical_parity import read_graph
 from differential import new_repo, verify_source
+from proposal_reference import proposal_reference
 
 
-def compare(language_name, corpus, assertions, change, proof_checks):
+def compare(language_name, corpus, assertions, change, proof_checks, *, proposal=None):
     p = argparse.ArgumentParser(
         description=f"Compare the pinned {language_name} corpus against both native CLIs"
     )
@@ -30,6 +31,8 @@ def compare(language_name, corpus, assertions, change, proof_checks):
         temp = Path(tmp).resolve()
         root = temp / "repo"
         new_repo(root, files)
+        if proposal is not None:
+            source = proposal_reference(source, temp, proposal)
         env = {
             k: v for k, v in os.environ.items() if not k.startswith(("CRG_", "FASTMCP_", "PYTHON"))
         }

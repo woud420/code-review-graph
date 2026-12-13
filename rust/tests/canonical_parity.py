@@ -18,6 +18,7 @@ import tempfile
 
 from differential import new_repo, verify_source
 from build_counts import compare_member_occurrences, fixture_build_counts
+from proposal_reference import proposal_reference
 
 
 QUERIES = {
@@ -101,7 +102,7 @@ def main():
             data = directory / name
             options = dict(env, CRG_DATA_DIR=str(data))
             if name == "python":
-                options["PYTHONPATH"] = str(source)
+                options["PYTHONPATH"] = str(proposal_reference(source, directory, 1256) if args.fixtures else source)
             counts[name] = fixture_build_counts(command, root, options, data / "graph.db", include_raw=args.fixtures)
             graphs.append(read_graph(data / "graph.db", root))
     reference, candidate = graphs

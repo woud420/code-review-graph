@@ -161,6 +161,10 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> 
                 continue;
             }
             let mut extra: Value = serde_json::from_str(raw)?;
+            // Bare Go calls require package and scope evidence from the private index.
+            if file.ends_with(".go") && extra.get("receiver").is_none() {
+                continue;
+            }
             let lookup = if name == "new" && extra["receiver_constant"] == true {
                 "initialize"
             } else {

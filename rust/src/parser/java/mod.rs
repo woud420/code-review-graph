@@ -1,13 +1,15 @@
 mod annotations;
 mod calls;
 mod events;
+#[cfg(test)]
+mod tests;
 
 use crate::model::{
     ParsedFile, Symbol,
     syntax::{Definition, Edge},
 };
 use serde_json::{Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tree_sitter::Node;
 
 fn text<'s>(n: Node<'_>, s: &'s str) -> &'s str {
@@ -28,11 +30,17 @@ fn child<'n>(n: Node<'n>, kind: &str) -> Option<Node<'n>> {
 fn named_type(n: Node<'_>) -> bool {
     matches!(
         n.kind(),
-        "class_declaration" | "interface_declaration" | "enum_declaration"
+        "class_declaration" | "interface_declaration" | "enum_declaration" | "record_declaration"
+    )
+}
+fn is_constructor(n: Node<'_>) -> bool {
+    matches!(
+        n.kind(),
+        "constructor_declaration" | "compact_constructor_declaration"
     )
 }
 fn methods(n: Node<'_>) -> bool {
-    matches!(n.kind(), "constructor_declaration" | "method_declaration")
+    n.kind() == "method_declaration" || is_constructor(n)
 }
 fn qualified(class: &str, name: &str) -> String {
     if class.is_empty() {
@@ -42,13 +50,23 @@ fn qualified(class: &str, name: &str) -> String {
     }
 }
 
+type Bindings<'s> = HashMap<&'s str, &'s str>;
+
+fn parameters<'s>(n: Node<'_>, s: &'s str) -> impl Iterator<Item = (&'s str, &'s str)> {
+    n.child_by_field_name("parameters")
+        .into_iter()
+        .flat_map(children)
+        .filter_map(move |p| Some((field(p, "name", s)?, field(p, "type", s)?)))
+}
+
 struct Input<'s> {
     test_file: bool,
     source: &'s str,
     file: ParsedFile,
     package: String,
     imports: HashMap<String, String>,
-    fields: HashMap<(String, String), String>,
+    fields: HashMap<String, Bindings<'s>>,
+    type_parameters: HashSet<&'s str>,
 }
 
 pub fn extract(n: Node<'_>, s: &str, test_file: bool) -> ParsedFile {
@@ -59,6 +77,7 @@ pub fn extract(n: Node<'_>, s: &str, test_file: bool) -> ParsedFile {
         package: String::new(),
         imports: Default::default(),
         fields: Default::default(),
+        type_parameters: Default::default(),
     };
     for item in children(n) {
         let path = children(item)
@@ -88,7 +107,7 @@ pub fn extract(n: Node<'_>, s: &str, test_file: bool) -> ParsedFile {
     input.file
 }
 
-impl Input<'_> {
+impl<'s> Input<'s> {
     fn edge(&mut self, kind: &str, owner: &str, target: &str, n: Node<'_>, extra: Value) {
         self.file.syntax.edges.push(Edge {
             kind: kind.into(),
@@ -123,6 +142,12 @@ impl Input<'_> {
                 nested = identity.clone();
                 kind = Some("Class");
                 self.class_metadata(n, &nested, &mut extra);
+                if n.kind() == "record_declaration" {
+                    self.fields
+                        .entry(nested.clone())
+                        .or_default()
+                        .extend(parameters(n, s));
+                }
             } else if methods(n) {
                 let dec = annotations::decorators(n, s);
                 kind = Some(
@@ -211,6 +236,11 @@ impl Input<'_> {
                 });
             }
         }
+        if n.kind() == "type_parameter"
+            && let Some(name) = child(n, "type_identifier")
+        {
+            self.type_parameters.insert(text(name, s));
+        }
         if n.kind() == "field_declaration"
             && let Some(t) = field(n, "type", s)
         {
@@ -219,8 +249,7 @@ impl Input<'_> {
                 .filter(|c| c.kind() == "variable_declarator")
             {
                 if let Some(name) = field(d, "name", s) {
-                    self.fields
-                        .insert((class.into(), name.into()), base_type(t).into());
+                    self.fields.entry(class.into()).or_default().insert(name, t);
                 }
             }
         }

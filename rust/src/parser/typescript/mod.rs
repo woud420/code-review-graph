@@ -1,3 +1,5 @@
+mod constructors;
+
 use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
@@ -254,28 +256,28 @@ impl<'s> Extractor<'s> {
         }
     }
 
-    fn module_call(&mut self, node: Node<'_>, name: &str) -> bool {
+    fn record_module_import(&mut self, node: Node<'_>, name: &str) {
         if !matches!(name, "require" | "import") {
-            return false;
+            return;
         }
         let Some(args) = node.child_by_field_name("arguments") else {
-            return false;
+            return;
         };
         let Some(arg) = args.named_child(0) else {
-            return false;
+            return;
         };
         if args.named_child_count() != 1
             || !(arg.kind() == "string"
                 || arg.kind() == "template_string" && !has_token(arg, "template_substitution"))
         {
-            return false;
+            return;
         }
         let raw = self.text(arg);
         let Some(module) = raw.get(1..raw.len().saturating_sub(1)) else {
-            return false;
+            return;
         };
         if module.is_empty() {
-            return false;
+            return;
         }
         let deferred = name == "import"
             || std::iter::successors(node.parent(), |n| n.parent()).any(|n| {
@@ -335,7 +337,6 @@ impl<'s> Extractor<'s> {
             }
             _ => self.import("", "", module),
         }
-        true
     }
 
     // Static dependencies survive a dead branch even when its ordinary calls are pruned.
@@ -345,7 +346,7 @@ impl<'s> Extractor<'s> {
             if node.kind() == "call_expression"
                 && let Some(target) = node.child_by_field_name("function")
             {
-                self.module_call(node, self.text(target));
+                self.record_module_import(node, self.text(target));
             }
             pending.extend(children(node).into_iter().rev());
         }
@@ -376,7 +377,8 @@ impl<'s> Extractor<'s> {
             self.call(scope, self.text(property), node);
             return None;
         };
-        if self.module_call(node, &reference) {
+        self.record_module_import(node, &reference);
+        if reference == "import" {
             return None;
         }
         if self.is_test {
@@ -456,6 +458,7 @@ impl<'s> Extractor<'s> {
     }
 
     fn walk(&mut self, root: Node<'_>) {
+        let mut constructors = Vec::new();
         let mut stack = vec![(root, "<module>".to_owned(), String::new())];
         while let Some((node, mut caller, mut class)) = stack.pop() {
             let mut nested = children(node);
@@ -546,7 +549,13 @@ impl<'s> Extractor<'s> {
                         nested = children(value);
                     }
                 }
-                "call_expression" | "new_expression" => {
+                "new_expression" => {
+                    if let Some(target) = self.constructor(node) {
+                        constructors.push((self.file.calls.len(), node));
+                        self.call(&caller, &target, node);
+                    }
+                }
+                "call_expression" => {
                     if let Some(test) = self.record_call(node, &caller, &class) {
                         caller = test;
                     }
@@ -595,6 +604,7 @@ impl<'s> Extractor<'s> {
                     .map(|child| (child, caller.clone(), class.clone())),
             );
         }
+        self.filter_constructors(constructors);
     }
 }
 
@@ -847,10 +857,15 @@ mod tests {
 
     #[test]
     fn block_scoped_requires_and_import_promises_do_not_bind_module_namespaces() {
-        let source =
-            "function setup() { const local = require('./a'); }\nconst pending = import('./b');";
+        let source = "function setup() { const local = require('./a'); }
+            const pending = import('./b');
+            import(dynamicPath);
+            if (false) require('./unused');";
         let file = parse_typescript(Path::new("main.js"), source).unwrap();
-        assert_eq!(file.imports.len(), 2);
+        assert_eq!(file.imports.len(), 3);
         assert!(file.imports.iter().all(|i| i.local.is_empty()));
+        assert_eq!(file.calls.len(), 1);
+        assert_eq!(file.calls[0].caller, "setup");
+        assert_eq!(file.calls[0].callee, "require");
     }
 }

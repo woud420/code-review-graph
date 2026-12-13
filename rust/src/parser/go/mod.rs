@@ -1,4 +1,5 @@
 mod imports;
+mod package;
 mod scopes;
 
 use crate::model::go::{Definition, Selector};
@@ -137,37 +138,41 @@ fn classes(f: &mut ParsedFile, decl: Node<'_>, s: &str) {
     }
 }
 
-struct Method<'a> {
-    variable: &'a str,
-    parent: &'a str,
-    shadow: Vec<std::ops::Range<usize>>,
-}
-
-fn calls(f: &mut ParsedFile, top: Node<'_>, s: &str, caller: &str, method: Option<&Method>) {
-    let mut pending = vec![top];
-    while let Some(n) = pending.pop() {
-        if n.kind() == "if_statement" {
-            let cond = n.child_by_field_name("condition");
-            if let Some(literal) =
-                cond.map(|v| text(v, s).trim_matches(|c| matches!(c, '(' | ')' | ' ')))
-            {
-                let skip = match literal {
-                    "false" => n.child_by_field_name("consequence"),
-                    _ => None,
-                };
-                if let Some(skip) = skip {
-                    pending.extend(children(n).into_iter().rev().filter(|v| *v != skip));
-                    continue;
-                }
-            }
-        }
+fn calls(
+    f: &mut ParsedFile,
+    top: Node<'_>,
+    s: &str,
+    caller: &str,
+    parent: Option<&str>,
+    imports: &package::Imports,
+    bare_sites: &mut Vec<(usize, usize)>,
+) {
+    let mut locals = scopes::Bindings::default();
+    if top.kind() == "block"
+        && let Some(function) = top.parent()
+    {
+        locals.signature(function, top, s);
+    }
+    let mut pending = vec![(top, top)];
+    while let Some((n, scope)) = pending.pop() {
+        let scope = locals.visit(n, scope, s);
         if n.kind() == "call_expression"
             && let Some(fun) = n.child_by_field_name("function")
         {
             let line = n.start_position().row + 1;
             let mut callee = None;
             if matches!(fun.kind(), "identifier" | "type_identifier") {
-                callee = Some(text(fun, s).to_owned());
+                let name = text(fun, s);
+                bare_sites.push((f.calls.len(), n.start_byte()));
+                if fun.kind() != "identifier"
+                    || matches!(name, "_" | "init")
+                    || imports.shadows(name)
+                    || locals.receiver(name)
+                    || locals.shadows(name, n.start_byte())
+                {
+                    f.go.shadowed.insert(f.calls.len(), n.start_byte());
+                }
+                callee = Some(name.to_owned());
             } else if fun.kind() == "selector_expression"
                 && let (Some(mut receiver), Some(name)) =
                     (fun.child_by_field_name("operand"), field(fun, "field", s))
@@ -184,10 +189,9 @@ fn calls(f: &mut ParsedFile, top: Node<'_>, s: &str, caller: &str, method: Optio
                     receiver = v;
                 }
                 let value = text(receiver, s);
-                let binding = method.filter(|m| {
-                    m.variable == value && !m.shadow.iter().any(|r| r.contains(&n.start_byte()))
-                });
-                let raw = format!("{}.{name}", binding.map_or(value, |m| m.parent));
+                let binding = parent
+                    .filter(|_| locals.receiver(value) && !locals.shadows(value, n.start_byte()));
+                let raw = format!("{}.{name}", binding.unwrap_or(value));
                 f.go.selectors.entry(line).or_default().push(Selector {
                     caller: caller.into(),
                     raw: raw.clone(),
@@ -208,31 +212,48 @@ fn calls(f: &mut ParsedFile, top: Node<'_>, s: &str, caller: &str, method: Optio
             classes(f, n, s);
             continue;
         }
-        pending.extend(children(n).into_iter().rev());
+        let skip = if n.kind() == "if_statement"
+            && field(n, "condition", s).is_some_and(|v| v.trim_matches(['(', ')', ' ']) == "false")
+        {
+            n.child_by_field_name("consequence")
+        } else {
+            None
+        };
+        pending.extend(
+            children(n)
+                .into_iter()
+                .rev()
+                .filter(|v| Some(*v) != skip)
+                .map(|v| (v, scope)),
+        );
+    }
+}
+
+fn retain_repeated_sites(f: &mut ParsedFile, sites: &[(usize, usize)]) {
+    let mut seen = std::collections::HashMap::new();
+    for line in sites.chunk_by(|a, b| f.calls[a.0].line == f.calls[b.0].line) {
+        if line.len() < 2 {
+            continue;
+        }
+        seen.clear();
+        for &(index, offset) in line {
+            let call = &f.calls[index];
+            if let Some(previous) = seen.insert((&call.caller, &call.callee), (index, offset)) {
+                f.go.repeated.extend([previous, (index, offset)]);
+            }
+        }
     }
 }
 
 pub fn extract(path: &Path, root: Node<'_>, s: &str) -> ParsedFile {
     let mut f = ParsedFile::default();
+    let mut bare_sites = Vec::new();
+    let imports = package::collect(path, root, s, &mut f.go);
     let test_file = crate::model::test_file(&path.to_string_lossy(), None);
     for n in children(root) {
         match n.kind() {
             "type_declaration" => classes(&mut f, n, s),
-            "import_declaration" => {
-                let mut group = children(n);
-                while let Some(spec) = group.pop() {
-                    if spec.kind() == "import_spec" {
-                        if let Some(path) = field(spec, "path", s) {
-                            f.go.imports.push((
-                                spec.start_position().row + 1,
-                                path.trim_matches(['"', '`']).into(),
-                            ));
-                        }
-                    } else {
-                        group.extend(children(spec));
-                    }
-                }
-            }
+            "import_declaration" | "package_clause" | "comment" => {}
             "method_declaration" | "function_declaration" => {
                 let Some(name) = field(n, "name", s) else {
                     continue;
@@ -261,16 +282,12 @@ pub fn extract(path: &Path, root: Node<'_>, s: &str) -> ParsedFile {
                     details,
                 );
                 if let Some(body) = n.child_by_field_name("body") {
-                    let method = var.zip(parent).map(|(variable, parent)| Method {
-                        variable,
-                        parent,
-                        shadow: scopes::shadows(body, variable, s),
-                    });
-                    calls(&mut f, body, s, &ident, method.as_ref());
+                    calls(&mut f, body, s, &ident, parent, &imports, &mut bare_sites);
                 }
             }
-            _ => calls(&mut f, n, s, "<module>", None),
+            _ => calls(&mut f, n, s, "<module>", None, &imports, &mut bare_sites),
         }
     }
+    retain_repeated_sites(&mut f, &bare_sites);
     f
 }

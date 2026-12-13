@@ -240,6 +240,8 @@ impl<'a> Writer<'a> {
                 .rust_scoped(raw, cargo.as_ref(), path)
                 .or_else(|| source.extra_edges.rust_imported_call(raw, cargo.as_ref()))
         };
+        let constructors = typescript::constructor_sites(facts);
+        let repeated = facts.go.repeated_offsets(&facts.calls);
         let mut resolved = BTreeSet::new();
         // Brief reviews expose the first callers and tests in parser order.
         let mut stmt = staging.prepare_cached(
@@ -258,31 +260,55 @@ impl<'a> Writer<'a> {
             let symbol: String = row.get(4)?;
             let target = script_targets
                 .get(&raw)
+                // A default import alias need not match the exported class name.
+                .filter(|_| !constructors.contains(&(caller.as_str(), raw.as_str(), line)))
                 .map(|(_, target)| target.clone())
                 .or_else(|| rust_target(&raw))
                 .unwrap_or_else(|| qualified(&root.join(&file).to_string_lossy(), &symbol));
-            let extra = if row.get::<_, bool>(6)? {
+            let mut extra = if row.get::<_, bool>(6)? {
                 serde_json::json!({"python_property_read":true})
             } else {
                 evidence.describe(&caller, &raw, line, Some((&file, &symbol)))
             };
-            write_call.execute(params![
-                qualified(path, &caller),
-                target,
-                path,
-                line as i64,
-                "direct",
-                if extra.is_null() {
-                    "{}".into()
-                } else {
-                    extra.to_string()
-                },
-                row.get::<_, i64>(5)?
-            ])?;
+            let mut emit = |extra: &serde_json::Value, occurrences: i64| {
+                write_call.execute(params![
+                    qualified(path, &caller),
+                    target,
+                    path,
+                    line as i64,
+                    "direct",
+                    if extra.is_null() {
+                        "{}".into()
+                    } else {
+                        extra.to_string()
+                    },
+                    occurrences
+                ])
+            };
+            // The proof cache groups a line's calls, but distinct Go sites can have different bindings.
+            if let Some(offsets) = repeated.get(&(caller.as_str(), raw.as_str(), line)) {
+                for offset in offsets {
+                    extra["source_offset"] = serde_json::json!(offset);
+                    emit(&extra, 1)?;
+                }
+            } else {
+                emit(&extra, row.get(5)?)?;
+            }
             resolved.insert((caller, raw, line));
         }
-        for call in &facts.calls {
-            if !resolved.contains(&(call.caller.clone(), call.callee.clone(), call.line)) {
+        for (index, call) in facts.calls.iter().enumerate() {
+            let shadowed = facts.go.shadowed.get(&index);
+            if shadowed.is_some()
+                || !resolved.contains(&(call.caller.clone(), call.callee.clone(), call.line))
+            {
+                if matches!(
+                    facts.typescript.constructor_modules.get(&index),
+                    Some(Some(_))
+                ) && (call.callee.contains('.') || !script_targets.contains_key(&call.callee))
+                {
+                    // Never turn an unbound namespace member into a bare class lookup.
+                    continue;
+                }
                 if let Some(target) = rust_target(&call.callee) {
                     let extra = evidence.describe(&call.caller, &call.callee, call.line, None);
                     write_call.execute(params![
@@ -308,7 +334,15 @@ impl<'a> Writer<'a> {
                     .as_ref()
                     .map(|(name, _)| name.as_str())
                     .unwrap_or_else(|| call.callee.rsplit('.').next().unwrap_or(&call.callee));
-                let mut extra = evidence.describe(&call.caller, &call.callee, call.line, None);
+                let mut extra = match shadowed {
+                    Some(offset) => {
+                        serde_json::json!({"go_bare_call":false,"source_offset":offset})
+                    }
+                    None => evidence.describe(&call.caller, &call.callee, call.line, None),
+                };
+                if let Some(offset) = facts.go.repeated.get(&index) {
+                    extra["source_offset"] = serde_json::json!(offset);
+                }
                 if let Some((_, target)) = &claim {
                     extra["claimed_endpoint"] = serde_json::json!(target);
                 }

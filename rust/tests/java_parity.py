@@ -97,4 +97,4 @@ def check_proof(callers, command):
 
 
 if __name__ == "__main__":
-    sys.exit(compare("java", corpus, assertions, update, check_proof))
+    sys.exit(compare("java", corpus, assertions, update, check_proof, proposal=1247))

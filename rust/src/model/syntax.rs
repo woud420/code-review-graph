@@ -67,3 +67,52 @@ impl SyntaxFacts {
             .find(|s| s.raw == raw && s.caller == caller)
     }
 }
+
+pub(crate) fn receiver_type(mut ty: &str) -> Option<&str> {
+    for _ in 0..4 {
+        ty = ty.trim().trim_start_matches(['\'', '"']);
+        let raw = ty
+            .split(|c: char| c != '.' && c != '_' && !c.is_alphanumeric())
+            .next()?;
+        let name = raw.rsplit('.').next()?;
+        if matches!(name, "Optional" | "Annotated" | "Type") {
+            ty = ty.split_once(['[', '<'])?.1;
+            continue;
+        }
+        return (!matches!(
+            name,
+            "" | "Array"
+                | "Collection"
+                | "Dict"
+                | "Iterable"
+                | "List"
+                | "Map"
+                | "Mapping"
+                | "MutableList"
+                | "MutableMap"
+                | "MutableMapping"
+                | "ReadonlyArray"
+                | "Sequence"
+                | "Set"
+                | "Tuple"
+                | "Union"
+                | "dict"
+                | "frozenset"
+                | "list"
+                | "set"
+                | "tuple"
+                | "None"
+                | "bool"
+                | "boolean"
+                | "float"
+                | "int"
+                | "number"
+                | "str"
+                | "string"
+                | "unknown"
+                | "void"
+        ))
+        .then_some(name);
+    }
+    None
+}

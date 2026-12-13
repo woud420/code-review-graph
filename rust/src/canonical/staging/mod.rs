@@ -32,6 +32,16 @@ fn is_sql(path: &Path) -> bool {
         .is_some_and(crate::parser::sql::supports)
 }
 
+// Python indexes may have matching file hashes but lack these relationships.
+fn refresh_on_adoption(staging: &Connection, relative: &str, data: &[u8]) -> Result<bool> {
+    if relative.ends_with(".java") {
+        return Ok(String::from_utf8_lossy(data).contains("record"));
+    }
+    let facts = read_facts(staging, relative)?;
+    Ok(!facts.typescript.constructor_modules.is_empty()
+        || (facts.go.package.is_some() && !facts.calls.is_empty()))
+}
+
 fn model_changed(tx: &Transaction<'_>, path: &str, facts: &ParsedFile) -> Result<bool> {
     let is_model = facts
         .sql
@@ -91,18 +101,24 @@ impl Manifest {
         begin_edges(tx)?;
         let mut result = Applied::default();
         let mut old = file_hashes(tx)?;
+        let adopting = !full && super::metadata(tx, "rust_index_version")?.is_none();
         let mut digests = BTreeMap::new();
         for (relative, hash) in &self.hashes {
             let absolute = root.join(relative);
             let path = absolute.to_str().context("non UTF-8 repository path")?;
             let data = read_source(&absolute, relative, hash)?;
             let sha = hex::encode(Sha256::digest(&data));
-            let unchanged = old.remove(path).as_ref() == Some(&sha);
+            let previous = old.remove(path);
+            let unchanged = previous.as_ref() == Some(&sha);
             let dbt_changed = !full
                 && unchanged
                 && is_sql(&absolute)
                 && model_changed(tx, path, &read_facts(staging, relative)?)?;
-            if !unchanged || full || dbt_changed {
+            if !unchanged
+                || full
+                || dbt_changed
+                || (adopting && refresh_on_adoption(staging, relative, &data)?)
+            {
                 if !full && !result.communities_affected {
                     result.communities_affected = tx.query_row("SELECT EXISTS(SELECT 1 FROM nodes WHERE file_path=? AND community_id IS NOT NULL)",[path], |r|r.get(0))?;
                 }
@@ -127,8 +143,12 @@ impl Manifest {
             tx.execute("INSERT INTO affected VALUES(?)", [path])?;
         }
         tx.execute_batch("CREATE TEMP TABLE original_changes AS SELECT file FROM affected")?;
+        let paths = self.hashes.keys().cloned().collect();
+        let writer = Writer::new(root, staging, &paths)?;
+        writer.rebind_constructors(tx, full)?;
         if !full {
             expand_dependents(tx)?;
+            go_dependents(tx, root, &self.hashes)?;
             // Live indexes refresh aliases immediately. The upstream update command
             // only reparses changed sources and their graph dependents.
             if !matches!(sources, super::Sources::Build { .. }) {
@@ -148,8 +168,6 @@ impl Manifest {
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         if !affected.is_empty() {
-            let paths = self.hashes.keys().cloned().collect();
-            let writer = Writer::new(root, staging, &paths)?;
             if full && Vcs::detect(root) == Vcs::None {
                 crate::graph::discovery::order_unversioned(root, &mut affected)?;
             }
@@ -220,6 +238,34 @@ impl Writer<'_> {
         replace_edges(tx)?;
         self.hcl.rebind(tx, full)
     }
+}
+
+fn go_dependents(
+    tx: &Transaction<'_>,
+    root: &Path,
+    files: &BTreeMap<String, String>,
+) -> Result<()> {
+    // Package siblings do not import each other. Even an unresolved call can gain a target.
+    let changes = tx
+        .prepare("SELECT file FROM original_changes WHERE file GLOB '*.go'")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let folders = changes
+        .iter()
+        .filter_map(|f| Path::new(f).parent())
+        .collect::<std::collections::HashSet<_>>();
+    if folders.is_empty() {
+        return Ok(());
+    }
+    let mut add = tx.prepare("INSERT OR IGNORE INTO affected SELECT ?1 WHERE EXISTS(
+        SELECT 1 FROM edges WHERE file_path=?1 AND kind='CALLS' AND json_type(extra,'$.receiver') IS NULL)")?;
+    for file in files.keys().filter(|file| file.ends_with(".go")) {
+        let path = root.join(file);
+        if path.parent().is_some_and(|parent| folders.contains(parent)) {
+            add.execute([path.to_string_lossy()])?;
+        }
+    }
+    Ok(())
 }
 
 fn expand_dependents(tx: &Transaction<'_>) -> Result<()> {

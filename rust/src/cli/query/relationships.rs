@@ -155,6 +155,9 @@ pub(super) fn config(conn: &Connection, raw: &str) -> Result<Vec<Pair>> {
 }
 
 pub(super) fn receiver_admits(extra: &Value, node: &Value) -> bool {
+    if node["language"] == "go" && extra.get("receiver").is_none() {
+        return false;
+    }
     let parent = node["parent_name"].as_str();
     match extra["receiver_binding"].as_str() {
         Some("module") => {

@@ -61,7 +61,7 @@ PARITY_CASES := cfamily_parity java_parity java_events_parity rescript_modules_p
   extended_languages_parity powershell_parity vbnet_parity robot_parity \
   solidity_parity csharp_parity go_parity differential \
   mcp_stdio build_tool_parity submodule_parity unversioned_parity \
-  source_fixture_parity sql_parity hcl_parity standalone_parity \
+  source_fixture_parity language_resolution_parity sql_parity hcl_parity standalone_parity \
   forget_parity ruby_parity rename_parity eval_parity \
   eval_runner_parity eval_fidelity_parity eval_retrieval_parity embedding_parity \
   parser_settings_parity impact_engines_parity timeout_parity watch_settings_parity \
