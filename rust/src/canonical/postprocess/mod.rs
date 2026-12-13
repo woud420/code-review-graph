@@ -91,6 +91,21 @@ fn edges(tx: &rusqlite::Connection) -> Result<Vec<Edge>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
+// Borrow SQLite's text while retaining the column diagnostics from Row::get::<_, String>.
+fn edge_text<'a>(row: &'a rusqlite::Row<'_>, index: usize) -> rusqlite::Result<&'a str> {
+    let value = row.get_ref(index)?;
+    match value {
+        rusqlite::types::ValueRef::Text(bytes) => {
+            std::str::from_utf8(bytes).map_err(|error| rusqlite::Error::Utf8Error(index, error))
+        }
+        _ => Err(rusqlite::Error::InvalidColumnType(
+            index,
+            row.as_ref().column_name(index)?.to_owned(),
+            value.data_type(),
+        )),
+    }
+}
+
 fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> {
     let mut names: HashMap<&str, Vec<&Node>> = HashMap::new();
     for node in nodes {
@@ -131,27 +146,25 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> 
         ),
     ] {
         let query = format!(
-            "SELECT id,{endpoint},file_path,extra,CASE kind WHEN 'CALLS' THEN source_qualified ELSE target_qualified END FROM edges WHERE kind=? AND instr({endpoint},'::')=0 ORDER BY id"
+            "SELECT id,{endpoint},file_path,coalesce(extra,'{{}}') AS extra,CASE kind WHEN 'CALLS' THEN source_qualified ELSE target_qualified END FROM edges WHERE kind=? AND instr({endpoint},'::')=0 ORDER BY id"
         );
         let mut stmt = tx.prepare(&query)?;
-        let candidates = stmt
-            .query_map([kind], |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, String>(2)?,
-                    r.get::<_, Option<String>>(3)?,
-                    r.get::<_, String>(4)?,
-                ))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut write = tx.prepare(&format!("UPDATE edges SET {endpoint}=?,extra=? WHERE id=?"))?;
-        for (id, name, file, raw, caller) in candidates {
-            let mut extra: Value = serde_json::from_str(raw.as_deref().unwrap_or("{}"))?;
+        let mut rows = stmt.query([kind])?;
+        let mut updates = Vec::new();
+        while let Some(row) = rows.next()? {
+            let id: i64 = row.get(0)?;
+            let name = edge_text(row, 1)?;
+            let file = edge_text(row, 2)?;
+            let raw = edge_text(row, 3)?;
+            let caller = edge_text(row, 4)?;
+            if raw == "{}" && !names.contains_key(name) {
+                continue;
+            }
+            let mut extra: Value = serde_json::from_str(raw)?;
             let lookup = if name == "new" && extra["receiver_constant"] == true {
                 "initialize"
             } else {
-                name.as_str()
+                name
             };
             let Some(options) = names.get(lookup) else {
                 continue;
@@ -211,9 +224,9 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> 
                     let supported = (ruby_class.is_some() && n.language == "ruby")
                         || n.file == file
                         || imports
-                            .get(&file)
+                            .get(file)
                             .is_some_and(|files| files.contains(&n.file))
-                        || packages.get(&file).is_some_and(|dirs| {
+                        || packages.get(file).is_some_and(|dirs| {
                             std::path::Path::new(&n.file)
                                 .parent()
                                 .and_then(|p| p.to_str())
@@ -266,17 +279,22 @@ fn resolve_bare(tx: &Transaction<'_>, nodes: &[Node]) -> Result<(usize, usize)> 
             if matches.is_empty() {
                 continue;
             }
-            extra[raw_key] = Value::String(name.clone());
+            extra[raw_key] = Value::String(name.to_owned());
             if matches.len() == 1 {
-                write.execute(params![matches.first().unwrap(), extra.to_string(), id])?;
+                updates.push((matches.first().unwrap().to_string(), extra.to_string(), id));
                 *updated += 1;
             } else {
                 extra["ambiguous_target_count"] = Value::from(matches.len());
                 extra["ambiguous_targets_truncated"] = Value::from(matches.len() > 20);
                 extra["ambiguous_targets"] =
                     serde_json::json!(matches.into_iter().take(20).collect::<Vec<_>>());
-                write.execute(params![name, extra.to_string(), id])?;
+                updates.push((name.to_owned(), extra.to_string(), id));
             }
+        }
+        // Mutate the endpoints only after the scan that selected them has finished.
+        let mut write = tx.prepare(&format!("UPDATE edges SET {endpoint}=?,extra=? WHERE id=?"))?;
+        for (target, extra, id) in updates {
+            write.execute(params![target, extra, id])?;
         }
     }
     Ok((call_targets, test_sources))
@@ -524,6 +542,67 @@ mod tests {
             scores()?,
             r#"[["unresolved","UNRESOLVED",0.2],[null,"UNRESOLVED",0.2],["unresolved","AMBIGUOUS",0.4]]"#
         );
+        Ok(())
+    }
+
+    #[test]
+    fn bare_candidates_keep_constructor_aliases_and_validate_unknown_edges() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("../schema.sql"))?;
+        tx.execute_batch(
+            r#"INSERT INTO nodes(kind,name,qualified_name,file_path,updated_at)
+               VALUES ('Function','initialize','p.rb::Cart.initialize','p.rb',0);
+               INSERT INTO edges(kind,source_qualified,target_qualified,file_path,extra,updated_at) VALUES
+               ('CALLS','p.rb','missing','p.rb',NULL,0),
+               ('CALLS','p.rb','new','p.rb','{"receiver_constant":true}',0);"#,
+        )?;
+        let entities = nodes(&tx)?;
+        assert_eq!(resolve_bare(&tx, &entities)?, (1, 0));
+        let target: String = tx.query_row(
+            "SELECT target_qualified FROM edges WHERE json_extract(extra,'$.bare_call_target')='new'",
+            [], |r| r.get(0),
+        )?;
+        assert_eq!(target, "p.rb::Cart.initialize");
+        tx.execute(
+            "UPDATE edges SET extra='{' WHERE target_qualified='missing'",
+            [],
+        )?;
+        let error = resolve_bare(&tx, &entities).unwrap_err();
+        assert!(error.is::<serde_json::Error>());
+        tx.execute(
+            "UPDATE edges SET extra=x'00' WHERE target_qualified='missing'",
+            [],
+        )?;
+        let error = resolve_bare(&tx, &entities).unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::InvalidColumnType(3, _, _))
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn flow_callers_distinguish_test_nodes_from_test_files() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        tx.execute_batch(include_str!("../schema.sql"))?;
+        tx.execute_batch(
+            "INSERT INTO nodes(kind,name,qualified_name,file_path,language,is_test,updated_at) VALUES
+             ('Test','spec','app.rb::spec','app.rb','ruby',1,0),
+             ('Function','order','app.rb::order','app.rb','ruby',0,0),
+             ('Function','price','app.rb::price','app.rb','ruby',0,0),
+             ('Function','ship','app.rb::ship','app.rb','ruby',0,0),
+             ('Function','helper','tests/helper.rb::helper','tests/helper.rb','ruby',0,0);
+             INSERT INTO edges(kind,source_qualified,target_qualified,file_path,updated_at) VALUES
+             ('CALLS','app.rb::spec','app.rb::order','app.rb',0),
+             ('CALLS','tests/helper.rb::helper','app.rb::order','tests/helper.rb',0),
+             ('CALLS','app.rb::order','app.rb::price','app.rb',0),
+             ('CALLS','app.rb::price','app.rb::ship','app.rb',0);",
+        )?;
+        assert_eq!(refresh_flows(&tx)?, 1);
+        let entry: String = tx.query_row("SELECT name FROM flows", [], |r| r.get(0))?;
+        assert_eq!(entry, "order");
         Ok(())
     }
 

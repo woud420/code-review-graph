@@ -22,6 +22,7 @@ struct Adjacency {
     called: Vec<bool>,
     called_outside_tests: Vec<bool>,
     tested: Vec<bool>,
+    in_test_file: Vec<bool>,
 }
 
 impl Adjacency {
@@ -32,12 +33,22 @@ impl Adjacency {
             .map(|(i, n)| (n.qn.as_str(), i))
             .collect();
         let n = nodes.len();
+        let mut test_files = HashMap::new();
+        let in_test_file = nodes
+            .iter()
+            .map(|node| {
+                *test_files
+                    .entry(node.file.as_str())
+                    .or_insert_with(|| test_file(&node.file, repo))
+            })
+            .collect();
         let mut result = Self {
             out: vec![Vec::new(); n],
             external: vec![0; n],
             called: vec![false; n],
             called_outside_tests: vec![false; n],
             tested: vec![false; n],
+            in_test_file,
         };
         for edge in edges {
             let source = by_name.get(edge.src.as_str()).copied();
@@ -51,9 +62,7 @@ impl Adjacency {
                         result.out[s].push(target);
                         if nodes[s].kind != "File" {
                             result.called[target] = true;
-                            if !nodes[s].test
-                                && nodes[s].kind != "Test"
-                                && !test_file(&nodes[s].file, repo)
+                            if !nodes[s].test && nodes[s].kind != "Test" && !result.in_test_file[s]
                             {
                                 result.called_outside_tests[target] = true;
                             }
@@ -69,10 +78,10 @@ impl Adjacency {
         result
     }
 
-    fn is_entry_point(&self, index: usize, node: &Node, repo: Option<&str>) -> bool {
+    fn is_entry_point(&self, index: usize, node: &Node) -> bool {
         if !matches!(node.kind.as_str(), "Function" | "Test")
             || node.test
-            || test_file(&node.file, repo)
+            || self.in_test_file[index]
             || node.extra.get("verilog_kind").is_some()
         {
             return false;
@@ -143,7 +152,7 @@ pub(super) fn store(
     let mut flows = Vec::new();
     for (start, node) in nodes.iter().enumerate() {
         if candidates.is_some_and(|names| !names.contains(&node.qn))
-            || !adj.is_entry_point(start, node, repo.as_deref())
+            || !adj.is_entry_point(start, node)
         {
             continue;
         }
@@ -224,9 +233,7 @@ pub fn removed_flow_scores(
     let mut entry_ids = nodes
         .iter()
         .enumerate()
-        .filter(|(i, n)| {
-            callers.contains(n.qn.as_str()) && original.is_entry_point(*i, n, repo.as_deref())
-        })
+        .filter(|(i, n)| callers.contains(n.qn.as_str()) && original.is_entry_point(*i, n))
         .map(|(_, n)| n.id)
         .collect::<HashSet<_>>();
     let names = serde_json::to_string(&callers)?;
