@@ -88,7 +88,7 @@ def costs(binary, folder):
     assert delta < 0 and entry["saved_tokens"] == delta
     estimate = report["context_savings"]
     assert estimate["saved_tokens"] == delta
-    assert estimate["saved_percent"] == round(delta * 100 / entry["baseline_tokens"])
+    assert estimate["saved_percent"] == round(delta / entry["baseline_tokens"] * 100)
     assert str(delta) in project.cli("context-history", "--json")
     renderer = binary.with_name("crg-render-pr-comment")
     for count in (-1, 1):

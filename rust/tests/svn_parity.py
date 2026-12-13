@@ -11,6 +11,7 @@ import tempfile
 
 from canonical_parity import read_graph
 from differential import verify_source
+from proposal_reference import proposal_reference
 
 
 def execute(args, cwd, env):
@@ -19,14 +20,19 @@ def execute(args, cwd, env):
     return result.stdout
 
 
-def review(command, repo, options, base):
-    args = [*command, "detect-changes", "--repo", str(repo)]
+def review(commands, repo, options, base):
+    args = ["detect-changes", "--repo", str(repo)]
     if base:
         args.extend(["--base", base])
-    out = execute(args, repo, options)
-    if out == "No changes detected.\n":
+    outputs = [execute([*cmd, *args], repo, options) for cmd in commands]
+    if outputs[0] == "No changes detected.\n":
+        assert outputs[0] == outputs[1], outputs
         return None
-    value = json.loads(out)
+    value, native = map(json.loads, outputs)
+    # Row ID widths affect the measured report size. Verify the exact cost and
+    # complete payload on each database before comparing semantic identities.
+    assert value == native, (base, value, native)
+    value.pop("context_savings", None)
     # Independent databases can allocate different rowids after an incremental reparse.
     with sqlite3.connect(Path(options["CRG_DATA_DIR"]) / "graph.db") as db:
         nodes = dict(db.execute("SELECT id,qualified_name FROM nodes"))
@@ -59,6 +65,7 @@ def main():
         prefix="crg-svn-", dir=os.environ.get("CRG_SVN_TEST_ROOT")
     ) as tmp:
         base = Path(tmp).resolve()
+        reference = proposal_reference(reference, base, 1249)
         repository = base / "repository"
         repo = base / "checkout"
         common = os.environ | {
@@ -148,7 +155,7 @@ def main():
                 phase in ["range-update", "scheduled-move", "renamed", "no-op"]
             )
             for rev in (None, "1:2") if phase not in ["full", "no-op"] else (None,):
-                left, right = (review(cmd, repo, opts, rev) for cmd, opts in zip(commands, envs))
+                left, right = (review(commands, repo, opts, rev) for opts in envs)
                 assert left == right, (phase, rev, left, right)
             print(
                 f"{phase}: {len(indexed)} files, {snapshots[0]['edges'].total()} edges and matching SVN change reports",

@@ -71,16 +71,17 @@ pub(super) fn panel(result: &Value, baseline: usize, verified: Option<(usize, us
         summary,
     ];
     if let Some((original, returned)) = verified {
-        let (delta, percent) = usage::difference(original, returned);
-        let direction = if delta < 0 { " more" } else { "" };
+        let delta = original.abs_diff(returned);
+        let direction = if returned > original { " more" } else { "" };
         let comparison = if original == 0 {
             direction.to_owned()
         } else {
-            format!(" (~{}%{direction})", percent.unsigned_abs())
+            let percent = (100. * delta as f64 / original as f64).round_ties_even() as u64;
+            format!(" (~{percent}%{direction})")
         };
         lines.push(format!(
             "Verified (tiktoken):    {:>9} tokens{comparison}  [{} → {}]",
-            grouped(original.abs_diff(returned)),
+            grouped(delta),
             grouped(original),
             grouped(returned)
         ));
