@@ -19,7 +19,7 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 const APPLICATION_ID: i64 = 0x43524752; // "CRGR", distinct from the Python database.
-pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 14 } else { 13 };
+pub(crate) const SCHEMA_VERSION: i64 = if cfg!(crg_full_grammars) { 16 } else { 15 };
 const CALL_SITES: &str = "CREATE TABLE call_sites (
     source_file TEXT NOT NULL, source TEXT NOT NULL, raw_target TEXT NOT NULL,
     target_file TEXT NOT NULL, target TEXT NOT NULL, line INTEGER NOT NULL,
@@ -54,9 +54,10 @@ fn validate(conn: &Connection) -> Result<()> {
         app == APPLICATION_ID,
         "this is not a code-review-graph-rs database"
     );
+    // Since v8, even cache versions require the full grammar pack.
     ensure!(
         (1..=SCHEMA_VERSION).contains(&version)
-            && (!matches!(version, 8 | 10 | 12) || cfg!(crg_full_grammars)),
+            && (version < 8 || version % 2 == 1 || cfg!(crg_full_grammars)),
         "unsupported Rust graph schema {version}"
     );
     Ok(())

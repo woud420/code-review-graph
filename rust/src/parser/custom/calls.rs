@@ -31,14 +31,7 @@ pub(super) fn resolve(file: &mut ParsedFile) {
             [one] => Some((*one).to_owned()),
             several if several.contains(&call.caller.as_str()) => Some(call.caller.clone()),
             several => {
-                extra = json!({
-                    "collision_endpoint": base,
-                    "ambiguous_targets": &several[..several.len().min(20)],
-                    "ambiguous_target_count": several.len(),
-                    "ambiguous_targets_truncated": several.len() > 20,
-                    "confidence": 0.4,
-                    "confidence_tier": "AMBIGUOUS",
-                });
+                extra = crate::parser::syntax::collision_evidence(base, several);
                 None
             }
         });

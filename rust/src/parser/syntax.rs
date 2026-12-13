@@ -99,6 +99,16 @@ pub(super) fn disambiguate(
     if !file.syntax.declarations.contains_key(&id) {
         return id;
     }
+    collision_id(id, signature, |key| {
+        file.syntax.declarations.contains_key(key)
+    })
+}
+
+pub(super) fn collision_id(
+    id: String,
+    signature: impl serde::Serialize,
+    taken: impl Fn(&str) -> bool,
+) -> String {
     let payload = serde_json::to_string(&signature).expect("serializable definition signature");
     let mut ascii = String::with_capacity(payload.len());
     for ch in payload.chars() {
@@ -113,13 +123,24 @@ pub(super) fn disambiguate(
     }
     let suffix = hex::encode(&Sha256::digest(ascii)[..6]);
     let base = format!("{id}:S{suffix}");
-    if !file.syntax.declarations.contains_key(&base) {
+    if !taken(&base) {
         return base;
     }
     (2..)
         .map(|n| format!("{base}:{n}"))
-        .find(|v| !file.syntax.declarations.contains_key(v))
+        .find(|v| !taken(v))
         .unwrap()
+}
+
+pub(super) fn collision_evidence(base: &str, several: &[&str]) -> serde_json::Value {
+    serde_json::json!({
+        "collision_endpoint": base,
+        "ambiguous_targets": &several[..several.len().min(20)],
+        "ambiguous_target_count": several.len(),
+        "ambiguous_targets_truncated": several.len() > 20,
+        "confidence": 0.4,
+        "confidence_tier": "AMBIGUOUS",
+    })
 }
 
 pub(super) fn edge(file: &mut ParsedFile, node: Node<'_>, kind: &str, owner: &str, target: &str) {

@@ -1,6 +1,9 @@
-use super::syntax::{direct_target, field, record, text};
+use super::syntax::{collision_id, direct_target, field, qualified, record, text};
 use crate::model::{Call, ParsedFile, syntax::Site};
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    path::Path,
+};
 use tree_sitter::Node;
 
 pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
@@ -21,15 +24,69 @@ pub(super) fn extract(root: Node<'_>, source: &str, path: &Path) -> ParsedFile {
         .filter_map(|node| field(node, "name", source).map(str::to_owned))
         .collect();
     let test_file = crate::model::test_file(&path.to_string_lossy(), None);
-    walk(root, source, &mut file, "", "<module>", test_file);
-    let names: std::collections::HashSet<_> =
-        file.symbols.iter().map(|s| s.name.as_str()).collect();
+    let mut names = HashSet::new();
+    walk(
+        root, source, &mut file, "", "<module>", test_file, &mut names,
+    );
     for site in file.syntax.sites.values_mut().flatten() {
-        if names.contains(site.raw.as_str()) {
+        if names.contains(&site.raw) {
             site.target = Some(site.raw.clone());
         }
     }
+    resolve_variants(&mut file);
     file
+}
+
+fn resolve_variants(file: &mut ParsedFile) {
+    let mut variants = HashMap::new();
+    for symbol in &file.symbols {
+        if let Some((base, _)) = symbol.name.split_once(":S") {
+            variants
+                .entry(base)
+                .or_insert_with(|| vec![base])
+                .push(&symbol.name);
+        }
+    }
+    if variants.is_empty() {
+        return;
+    }
+    for call in &mut file.calls {
+        let scoped;
+        let name = if let Some((ty, method)) = call.callee.split_once("::") {
+            scoped = qualified(ty, method);
+            &scoped
+        } else {
+            &call.callee
+        };
+        let Some((&base, candidates)) = variants.get_key_value(name.as_str()) else {
+            continue;
+        };
+        call.callee = base.to_owned();
+        let sites = file.syntax.sites.entry(call.line).or_default();
+        let site = if let Some(site) = sites
+            .iter_mut()
+            .find(|s| s.caller == call.caller && s.raw == base)
+        {
+            site
+        } else {
+            sites.push_mut(Site {
+                caller: call.caller.clone(),
+                raw: base.into(),
+                target: None,
+                extra: serde_json::json!({}),
+            })
+        };
+        if candidates.contains(&call.caller.as_str()) {
+            site.target = Some(call.caller.clone());
+        } else {
+            site.target = None;
+            let mut extra = super::syntax::collision_evidence(base, candidates);
+            if let Some(receiver) = site.extra.get("receiver") {
+                extra["receiver"] = receiver.clone();
+            }
+            site.extra = extra;
+        }
+    }
 }
 
 pub(crate) fn attributes<'a>(node: Node<'_>, source: &'a str) -> impl Iterator<Item = &'a str> {
@@ -161,14 +218,16 @@ fn walk(
     class: &str,
     caller: &str,
     test_file: bool,
+    names: &mut HashSet<String>,
 ) {
     let mut scope = class;
     let mut owner = caller;
-    let qualified;
+    let identity;
     match node.kind() {
         "struct_item" | "enum_item" | "trait_item" => {
             if let Some(name) = field(node, "name", source) {
                 scope = name;
+                names.insert(name.to_owned());
                 record(file, node, name, "Class");
             }
         }
@@ -183,14 +242,35 @@ fn walk(
         }
         "function_item" | "function_signature_item" => {
             if let Some(name) = field(node, "name", source) {
-                qualified = if class.is_empty() {
-                    name.to_owned()
-                } else {
-                    format!("{class}.{name}")
-                };
-                owner = &qualified;
                 let is_test = test(name, node, source, test_file);
-                record(file, node, owner, if is_test { "Test" } else { "Function" });
+                let kind = if is_test { "Test" } else { "Function" };
+                let base = qualified(class, name);
+                identity = if names.insert(base.clone()) {
+                    base
+                } else {
+                    let parent = (!class.is_empty()).then_some(class);
+                    let params = field(node, "parameters", source);
+                    let attrs = attributes(node, source).collect::<Vec<_>>().join(",");
+                    let modifiers = (!attrs.is_empty()).then_some(attrs);
+                    let id = collision_id(
+                        base,
+                        (
+                            kind,
+                            name,
+                            parent,
+                            "rust",
+                            params,
+                            None::<&str>,
+                            modifiers,
+                            is_test,
+                        ),
+                        |key| names.contains(key),
+                    );
+                    names.insert(id.clone());
+                    id
+                };
+                owner = &identity;
+                record(file, node, owner, kind);
             }
         }
         "macro_invocation" | "call_expression" if in_dead_rust_branch(node, source) => return,
@@ -243,6 +323,6 @@ fn walk(
     }
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
-        walk(child, source, file, scope, owner, test_file);
+        walk(child, source, file, scope, owner, test_file, names);
     }
 }

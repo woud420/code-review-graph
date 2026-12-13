@@ -58,7 +58,8 @@ impl<'a> Source<'a> {
             ));
         }
         if self.language == "rust" {
-            if facts.syntax.site(&call.caller, callee, call.line).is_some()
+            if let Some(site) = facts.syntax.site(&call.caller, callee, call.line)
+                && site.extra.get("collision_endpoint").is_none()
                 && let Some((_, name)) = callee.rsplit_once('.')
             {
                 return Some((

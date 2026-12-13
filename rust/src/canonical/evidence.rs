@@ -241,9 +241,7 @@ impl<'a> CallEvidence<'a> {
         let method = raw.rsplit('.').next().unwrap_or(raw);
         if let Some(site) = self.facts.syntax.site(caller, raw, line) {
             let mut extra = site.extra.clone();
-            if self.facts.syntax.custom_language.is_some()
-                && let Some(base) = extra["collision_endpoint"].as_str()
-            {
+            if let Some(base) = extra["collision_endpoint"].as_str() {
                 let path = self.root.join(self.file);
                 let path = path.to_string_lossy();
                 extra["collision_endpoint"] = json!(format!("{path}::{base}"));
