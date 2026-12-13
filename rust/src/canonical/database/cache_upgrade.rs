@@ -1,8 +1,30 @@
-use crate::canonical::{INDEX_VERSION, index, postprocess::Level};
+use super::{INDEX_VERSION, needs_upgrade};
+use crate::canonical::{index, postprocess::Level};
 use crate::graph::Graph;
 use anyhow::Result;
 use rusqlite::Connection;
 use std::fs;
+
+#[test]
+fn native_index_versions_are_canonical_and_pack_specific() -> Result<()> {
+    assert!(!needs_upgrade(&INDEX_VERSION.to_string())?);
+    for invalid in ["", "0", "01", "+1", "3 ", "unknown", "256"] {
+        assert!(needs_upgrade(invalid).is_err(), "{invalid:?}");
+    }
+    assert!(needs_upgrade(&(super::FULL_INDEX_VERSION + 1).to_string()).is_err());
+    for old in (1..5).chain((5..INDEX_VERSION).step_by(2)) {
+        assert!(needs_upgrade(&old.to_string())?, "failed to refresh {old}");
+    }
+    for full in (6..=super::FULL_INDEX_VERSION).step_by(2) {
+        let actual = needs_upgrade(&full.to_string());
+        if cfg!(crg_full_grammars) {
+            assert_eq!(actual?, full != INDEX_VERSION);
+        } else {
+            assert!(actual.is_err(), "accepted full index {full}");
+        }
+    }
+    Ok(())
+}
 
 #[test]
 fn upgrade_restores_csharp_call_sites_collapsed_by_the_previous_index() -> Result<()> {
@@ -98,8 +120,8 @@ fn upgrade_rebuilds_matching_hashes_and_retries_after_a_parse_failure() -> Resul
         fs::write(&source, program)?;
         assert!(index(&root, &db, false, Level::Full, false)?.full);
         assert_eq!(
-            crate::canonical::metadata(&canonical, "rust_index_version")?.as_deref(),
-            Some(INDEX_VERSION)
+            crate::canonical::metadata(&canonical, "rust_index_version")?,
+            Some(INDEX_VERSION.to_string())
         );
         assert_eq!(
             private.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,

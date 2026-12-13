@@ -37,9 +37,12 @@ fn refresh_on_adoption(staging: &Connection, relative: &str, data: &[u8]) -> Res
     if relative.ends_with(".java") {
         return Ok(String::from_utf8_lossy(data).contains("record"));
     }
-    let facts = read_facts(staging, relative)?;
-    Ok(!facts.typescript.constructor_modules.is_empty()
-        || (facts.go.package.is_some() && !facts.calls.is_empty()))
+    let mut query = staging.prepare_cached(
+        "SELECT json_type(facts,'$.typescript.constructor_modules') IS NOT NULL
+             OR (json_type(facts,'$.go.package') IS NOT NULL AND json_array_length(facts,'$.calls')>0)
+         FROM files WHERE path=?",
+    )?;
+    Ok(query.query_row([relative], |r| r.get(0))?)
 }
 
 fn model_changed(tx: &Transaction<'_>, path: &str, facts: &ParsedFile) -> Result<bool> {

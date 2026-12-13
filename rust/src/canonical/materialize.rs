@@ -242,7 +242,7 @@ impl<'a> Writer<'a> {
         };
         let constructors = typescript::constructor_sites(facts);
         let repeated = facts.go.repeated_offsets(&facts.calls);
-        let mut resolved = BTreeSet::new();
+        let mut resolved = Vec::new();
         // Brief reviews expose the first callers and tests in parser order.
         let mut stmt = staging.prepare_cached(
             "SELECT source,raw_target,line,target_file,target,occurrences,property_read FROM call_sites WHERE source_file=? ORDER BY rowid",
@@ -294,13 +294,16 @@ impl<'a> Writer<'a> {
             } else {
                 emit(&extra, row.get(5)?)?;
             }
-            resolved.insert((caller, raw, line));
+            resolved.push((caller, raw, line));
         }
+        resolved.sort_unstable();
         for (index, call) in facts.calls.iter().enumerate() {
             let shadowed = facts.go.shadowed.get(&index);
-            if shadowed.is_some()
-                || !resolved.contains(&(call.caller.clone(), call.callee.clone(), call.line))
-            {
+            let site = (call.caller.as_str(), call.callee.as_str(), call.line);
+            let lookup = |(caller, raw, line): &(String, String, usize)| {
+                (caller.as_str(), raw.as_str(), *line).cmp(&site)
+            };
+            if shadowed.is_some() || resolved.binary_search_by(lookup).is_err() {
                 if matches!(
                     facts.typescript.constructor_modules.get(&index),
                     Some(Some(_))

@@ -5,6 +5,42 @@ use anyhow::{Result, bail, ensure};
 use rusqlite::{Connection, Error, OptionalExtension};
 use std::path::Path;
 
+const FULL_INDEX_VERSION: u8 = 20;
+pub(super) const INDEX_VERSION: u8 = if cfg!(crg_full_grammars) {
+    FULL_INDEX_VERSION
+} else {
+    FULL_INDEX_VERSION - 1
+};
+
+pub(super) fn needs_upgrade(stored: &str) -> Result<bool> {
+    let Ok(version @ 1..=FULL_INDEX_VERSION) = stored.parse::<u8>() else {
+        bail!("unsupported native index version");
+    };
+    ensure!(
+        version.to_string() == stored,
+        "unsupported native index version"
+    );
+    // Starting at v6, even native index versions require the full pack.
+    if version >= 6 && version.is_multiple_of(2) && !cfg!(crg_full_grammars) {
+        bail!("this graph requires the full grammar pack; use a release build to update it");
+    }
+    Ok(version != INDEX_VERSION)
+}
+
+pub(super) fn check_languages(db: &Connection, root: &Path) -> Result<()> {
+    let languages = crate::parser::custom::Registry::load(root);
+    let mut files =
+        db.prepare("SELECT DISTINCT coalesce(language, '') FROM nodes WHERE kind='File'")?;
+    for entry in files.query_map([], |row| row.get::<_, String>(0))? {
+        let name = entry?;
+        ensure!(
+            languages.accepts_file_language(&name),
+            "this graph contains a language the native writer cannot update: {name}"
+        );
+    }
+    Ok(())
+}
+
 pub fn permissions(db: &Path) -> Result<()> {
     let Some(dir) = db.parent() else {
         return Ok(());
