@@ -4,6 +4,10 @@
 
 ### Added
 
+- Native releases for Apple Silicon and x86-64 Linux are available through
+  `brew install woud420/tap/code-review-graph`. Versioned native tags run
+  the full compatibility gate before publishing the archives and checksums.
+
 - The Rust CLI can serve registered repositories over stdio with
   `serve --multi-repo`. The new `detect-changes --data-dir DIR` option
   selects an existing external graph for a single review.

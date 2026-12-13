@@ -2,6 +2,8 @@
 
 This branch builds and installs code-review-graph with Rust. Run `make build` for the native executables and `make check` for the Rust tests. `make cutover` compares them with a separate checkout of the upstream Python release. [Installation, compatibility checks, and optional features](rust/README.md).
 
+On Apple Silicon or x86-64 Linux, install the native release with `brew install woud420/tap/code-review-graph`. See [Homebrew installation and upgrades](rust/README.md#install-with-homebrew) for the stable MCP command.
+
 <p align="center">
   <a href="https://trendshift.io/repositories/23329?utm_source=repository-badge&amp;utm_medium=badge&amp;utm_campaign=badge-repository-23329"
      target="_blank"

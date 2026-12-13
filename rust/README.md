@@ -11,7 +11,28 @@ target/release/code-review-graph query callers_of my_function --repo /absolute/p
 target/release/code-review-graph serve --repo /absolute/path/to/project
 ```
 
-### Use a prebuilt binary
+## Install with Homebrew
+
+The [Homebrew tap](https://github.com/woud420/homebrew-tap) supports Apple Silicon and x86-64 Linux. It installs the CLI, daemon, PR comment renderer and full grammar pack. These standard builds run without Python. The optional local embedding builds are separate workflow artifacts.
+
+```sh
+brew install woud420/tap/code-review-graph
+brew test woud420/tap/code-review-graph
+command -v code-review-graph
+echo "$(brew --prefix)/bin/code-review-graph"
+```
+
+If the last two paths differ, check for an older command earlier on PATH. Use the absolute path from the final command as the Codex MCP server command with the argument `serve`. Restart the server after changing its command or upgrading the package. To upgrade, run `brew update` followed by `brew upgrade woud420/tap/code-review-graph`.
+
+## Publish a native build
+
+From a native commit containing [the release workflow](../.github/workflows/native-release.yml), push a new annotated tag named `native-vMAJOR.MINOR.PATCH.BUILD` to the fork. The first three numbers must match the CLI's `--version`. Start the package build number at 1 for each version and increase it for subsequent native builds. Never move an existing release tag.
+
+The tag runs the full Rust port workflow. Once it passes, the release workflow checks the CLI version on each platform, confirms the tag still points to the tested commit, and publishes the two standard archives and `SHA256SUMS`. Edits to the workflow on `codex/native-*` branches exercise the gate and package checks without publishing. The first release, [native-v2.4.0.1](https://github.com/woud420/code-review-graph/releases/tag/native-v2.4.0.1), used the verified archives from the earlier run on commit `1f20b35`.
+
+The [tap updater](https://github.com/woud420/homebrew-tap/actions/workflows/update-code-review-graph.yml) checks every six hours. To request a check immediately after publication, run `gh workflow run update-code-review-graph.yml --repo woud420/homebrew-tap --ref main`. It verifies checksums and tests both platforms before committing an upgrade. Each repository uses its own workflow token.
+
+## Use a prebuilt binary
 
 Open a successful [Rust workflow run on the fork](https://github.com/woud420/code-review-graph/actions/workflows/rust.yml?query=branch%3Arust-port-proof). Under **Artifacts**, download `code-review-graph-macOS-ARM64` for Apple Silicon or `code-review-graph-Linux-X64` for x86-64 Linux. Unzip the download, then extract its `.tar.gz` in a directory you intend to keep. It contains the CLI, `crg-daemon` and the Action's `crg-render-pr-comment`.
 
