@@ -29,7 +29,7 @@ format-check:
 	cargo fmt --all -- --check
 
 lint: format-check
-	cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+	cargo clippy --workspace --locked --all-targets --all-features -- -D warnings -D clippy::allow_attributes_without_reason
 
 check: lint typecheck test
 

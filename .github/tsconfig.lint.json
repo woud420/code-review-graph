@@ -1,0 +1,26 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "types": [
+      "node",
+      "vscode"
+    ],
+    "typeRoots": [
+      "../node_modules/@types",
+      "../code-review-graph-vscode/node_modules/@types"
+    ]
+  },
+  "include": [
+    "../code-review-graph-vscode/**/*.ts"
+  ],
+  "exclude": [
+    "../**/node_modules",
+    "../**/out",
+    "../**/dist"
+  ]
+}
