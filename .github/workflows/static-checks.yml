@@ -35,56 +35,11 @@ jobs:
           tar -xzf shellcheck.tgz --strip-components=1 shellcheck-v0.12.0/shellcheck
           echo "$PWD" >> "$GITHUB_PATH"
 
-      - name: Validate workflow syntax
-        run: |
-          actionlint -shellcheck= -pyflakes=
-
-      - name: Check Markdown fragments
-        run: |
-          echo '{"default":false,"MD051":true}' > "$RUNNER_TEMP/md051.json"
-          git ls-files -z -- '*.md' | xargs -0 npx --yes markdownlint-cli@0.50.1 --config "$RUNNER_TEMP/md051.json"
-
-      - name: Check shell scripts
-        run: |
-          git ls-files -z -- '*.sh' '.beads/hooks/*' 'rust/assets/install/git-hooks/*' ':!tests/fixtures/**' |
-            while IFS= read -r -d '' file; do
-              case "$(head -n 1 "$file")" in
-                *"/sh"|*" sh") sh -n "$file" ;;
-                *) bash -n "$file" ;;
-              esac
-              shellcheck --include=2148,2164,3010,3040,2086,2337 "$file"
-            done
-
-      - name: Check Python scripts
+      - name: Prepare tools and run repository checks
         run: |
           python3 -m venv "$RUNNER_TEMP/python"
           source "$RUNNER_TEMP/python/bin/activate"
           python -m pip install --disable-pip-version-check ruff==0.17.8 mypy==2.5.0
-          # F401 belongs to parser fixtures, outside this selection. Keep its noqa markers.
-          git ls-files -z -- '*.py' | xargs -0 ruff check --isolated --target-version py312 \
-            --select ANN401,ASYNC210,ASYNC220,ASYNC222,ASYNC230,ASYNC251,B006,B904,DTZ001,DTZ003,DTZ005,DTZ006,PGH003,PGH004,RUF100,S110,S112,S113 --config 'lint.external = ["F401"]'
-          mapfile -d '' files < <(git ls-files -z -- '*.py')
-          report="$RUNNER_TEMP/mypy.jsonl"
-          status=0
-          mypy --python-version 3.13 --follow-imports=skip --explicit-package-bases \
-            --disallow-any-explicit --output json "${files[@]}" >"$report" || status=$?
-          if (( status != 0 )); then
-            # Other type errors are outside the explicit-Any check.
-            [[ $status == 1 && -s "$report" ]] || exit "$status"
-            jq -s -e 'map(select(.code == "explicit-any" or .code == "syntax")) | . == [] or error(tostring)' "$report"
-          fi
-
-      - name: Check TypeScript and JavaScript
-        run: |
           npm ci --ignore-scripts --prefix code-review-graph-vscode
-          npm install --ignore-scripts --no-save --no-package-lock \
-            eslint@10.17.0 typescript-eslint@8.79.0 typescript@6.0.3 \
-            @eslint-community/eslint-plugin-eslint-comments@4.8.1 oxlint@1.100.0 @types/node@26.6.12 \
-            @types/d3@7.4.3
-          git ls-files -z -- '*.ts' '*.mjs' | xargs -0 node_modules/.bin/eslint --config .github/eslint.config.mjs
-          git ls-files -z -- '*.ts' '*.mjs' | xargs -0 node_modules/.bin/oxlint --import-plugin -A all -D import/no-cycle
-
-      - name: Keep the webview independent of the extension host
-        run: |
-          cd code-review-graph-vscode
-          npx --yes --package=typescript@6.0.3 --package=dependency-cruiser@18.9.1 depcruise --config ../.github/dependency-cruiser.cjs src/webview/graph.ts
+          make lint-js-tools
+          make static-checks

@@ -24,6 +24,23 @@ make typecheck
 
 `make check` runs these checks together. `make architecture` runs the architecture check with deslop-please and rust-analyzer.
 
+### Running the lint suite locally
+
+`make lint-all` runs Clippy, the extension type check, the Rust module-cycle check and
+the repository checks from CI. Use Node 26, npm, jq and deslop-please 0.3.0. Install
+the versions of actionlint, ShellCheck, Ruff and mypy listed in the
+[static checks workflow](.github/workflows/static-checks.yml). In a fresh checkout,
+prepare the extension and the separate lint dependencies once.
+
+```sh
+npm ci --ignore-scripts --prefix code-review-graph-vscode
+make lint-js-tools
+make lint-all
+```
+
+The repository checks use npx to fetch the pinned Markdown and dependency tools
+on the first run. Run `make static-checks` for that subset alone.
+
 When changing public behavior, compare the executable against the pinned Python release. The Python code and test dependencies live in a separate checkout:
 
 ```sh

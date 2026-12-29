@@ -31,6 +31,20 @@ format-check:
 lint: format-check
 	cargo clippy --workspace --locked --all-targets --all-features -- -D warnings -D clippy::allow_attributes_without_reason
 
+.PHONY: lint-js-tools static-checks lint-all
+lint-js-tools:
+	npm install --ignore-scripts --no-save --no-package-lock \
+	  eslint@10.17.0 typescript-eslint@8.79.0 typescript@6.0.3 \
+	  @eslint-community/eslint-plugin-eslint-comments@4.8.1 oxlint@1.100.0 @types/node@26.6.12 \
+	  @types/d3@7.4.3
+
+static-checks:
+	bash .github/static-checks.sh
+
+lint-all: lint static-checks
+	npm run lint --prefix code-review-graph-vscode
+	deslop-please --lang rust --all-features --ignore tangle,field-leak,shallow-module,wide-directory,long-file,time-in-test
+
 check: lint typecheck test
 
 clean:
