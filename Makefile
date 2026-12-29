@@ -29,7 +29,20 @@ format-check:
 	cargo fmt --all -- --check
 
 lint: format-check
-	cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+	cargo clippy --workspace --locked --all-targets --all-features -- -D warnings -D clippy::allow_attributes_without_reason
+
+.PHONY: lint-tools static-checks lint-all
+lint-all static-checks: export PATH := $(CURDIR)/ci/lint/.tools/bin:$(PATH)
+
+lint-tools:
+	bash ci/lint/setup.sh
+
+static-checks:
+	bash ci/lint/checks.sh
+
+lint-all: lint static-checks
+	npm run lint --prefix code-review-graph-vscode
+	deslop-please --lang rust --all-features --ignore tangle,field-leak,shallow-module,wide-directory,long-file,time-in-test
 
 check: lint typecheck test
 

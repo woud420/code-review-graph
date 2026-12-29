@@ -24,6 +24,13 @@ make typecheck
 
 `make check` runs these checks together. `make architecture` runs the architecture check with deslop-please and rust-analyzer.
 
+### Running the lint suite locally
+
+Run `make lint-tools` once per checkout and after tool updates, then `make lint-all` for
+the same checks as the Lint job. Use the pinned Rust toolchain, Node 26, Python 3.13 or
+3.14 and jq. The command checks the Rust workspace, module cycles and extension types
+without packaging a VSIX.
+
 When changing public behavior, compare the executable against the pinned Python release. The Python code and test dependencies live in a separate checkout:
 
 ```sh
