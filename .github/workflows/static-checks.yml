@@ -1,14 +1,7 @@
 name: Static checks
 
 on:
-  pull_request:
-  push:
-    # Same-repository PRs on this fork can lack a pull_request run.
-    branches: ["**"]
-
-concurrency:
-  group: static-checks-${{ github.event.pull_request.head.sha || github.sha }}
-  cancel-in-progress: true
+  workflow_call:
 
 permissions:
   contents: read
@@ -16,7 +9,7 @@ permissions:
 jobs:
   checks:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -95,8 +88,3 @@ jobs:
         run: |
           cd code-review-graph-vscode
           npx --yes --package=typescript@6.0.3 --package=dependency-cruiser@18.9.1 depcruise --config ../.github/dependency-cruiser.cjs src/webview/graph.ts
-
-      - name: Check the Rust lint target on fork branches
-        # The full native suite already runs for pull requests and main.
-        if: github.event_name == 'push' && github.ref != 'refs/heads/main' && github.event.repository.fork
-        run: make lint
