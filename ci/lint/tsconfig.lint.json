@@ -11,16 +11,16 @@
       "vscode"
     ],
     "typeRoots": [
-      "../node_modules/@types",
-      "../code-review-graph-vscode/node_modules/@types"
+      "../../node_modules/@types",
+      "../../code-review-graph-vscode/node_modules/@types"
     ]
   },
   "include": [
-    "../code-review-graph-vscode/**/*.ts"
+    "../../code-review-graph-vscode/**/*.ts"
   ],
   "exclude": [
-    "../**/node_modules",
-    "../**/out",
-    "../**/dist"
+    "../../**/node_modules",
+    "../../**/out",
+    "../../**/dist"
   ]
 }

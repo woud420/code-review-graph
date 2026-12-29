@@ -26,20 +26,10 @@ make typecheck
 
 ### Running the lint suite locally
 
-`make lint-all` runs Clippy, the extension type check, the Rust module-cycle check and
-the repository checks from CI. Use Node 26, npm, jq and deslop-please 0.3.0. Install
-the versions of actionlint, ShellCheck, Ruff and mypy listed in the
-[static checks workflow](.github/workflows/static-checks.yml). In a fresh checkout,
-prepare the extension and the separate lint dependencies once.
-
-```sh
-npm ci --ignore-scripts --prefix code-review-graph-vscode
-make lint-js-tools
-make lint-all
-```
-
-The repository checks use npx to fetch the pinned Markdown and dependency tools
-on the first run. Run `make static-checks` for that subset alone.
+Run `make lint-tools` once per checkout and after tool updates, then `make lint-all` for
+the same checks as the Lint job. Use the pinned Rust toolchain, Node 26, Python 3.13 or
+3.14 and jq. The command checks the Rust workspace, module cycles and extension types
+without packaging a VSIX.
 
 When changing public behavior, compare the executable against the pinned Python release. The Python code and test dependencies live in a separate checkout:
 

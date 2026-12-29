@@ -8,7 +8,5 @@ on:
 permissions:
   contents: read
 jobs:
-  static:
-    uses: ./.github/workflows/static-checks.yml
   native:
     uses: ./.github/workflows/rust.yml

@@ -17,7 +17,7 @@ export default [
     files: ["code-review-graph-vscode/**/*.ts"],
     languageOptions: {
       parser: ts.parser,
-      parserOptions: { project: "./.github/tsconfig.lint.json" },
+      parserOptions: { project: "./ci/lint/tsconfig.lint.json" },
     },
     plugins: { "@typescript-eslint": ts.plugin },
     rules: {

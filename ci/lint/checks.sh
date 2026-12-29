@@ -6,8 +6,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 
 actionlint -shellcheck= -pyflakes=
 
-echo '{"default":false,"MD051":true}' > "$tmp/md051.json"
-git ls-files -z -- '*.md' | xargs -0 npx --yes markdownlint-cli@0.50.1 --config "$tmp/md051.json"
+git ls-files -z -- '*.md' | xargs -0 npx --yes markdownlint-cli@0.50.1 --config ci/lint/markdown.json
 
 git ls-files -z -- '*.sh' '.beads/hooks/*' 'rust/assets/install/git-hooks/*' ':!tests/fixtures/**' |
   while IFS= read -r -d '' file; do
@@ -35,8 +34,8 @@ if (( status != 0 )); then
   jq -s -e 'map(select(.code == "explicit-any" or .code == "syntax")) | . == [] or error(tostring)' "$report"
 fi
 
-git ls-files -z -- '*.ts' '*.mjs' | xargs -0 node_modules/.bin/eslint --config .github/eslint.config.mjs
+git ls-files -z -- '*.ts' '*.mjs' | xargs -0 node_modules/.bin/eslint --config ci/lint/eslint.config.mjs
 git ls-files -z -- '*.ts' '*.mjs' | xargs -0 node_modules/.bin/oxlint --import-plugin -A all -D import/no-cycle
 
 cd code-review-graph-vscode
-npx --yes --package=typescript@6.0.3 --package=dependency-cruiser@18.9.1 depcruise --config ../.github/dependency-cruiser.cjs src/webview/graph.ts
+npx --yes --package=typescript@6.0.3 --package=dependency-cruiser@18.9.1 depcruise --config ../ci/lint/dependency-cruiser.cjs src/webview/graph.ts
