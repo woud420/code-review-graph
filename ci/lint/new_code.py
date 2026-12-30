@@ -66,7 +66,7 @@ def check_clones(base: str) -> None:
 
 
 def output(root: Path, *command: str | Path) -> str:
-    result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE)
+    result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
     if result.returncode not in (0, 1) or (result.returncode and not result.stdout.strip()):
         raise SystemExit(f"{command[0]} failed to produce diagnostics ({result.returncode})")
     return result.stdout
@@ -126,7 +126,7 @@ def python_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
         "py312",
         "--preview",
         "--select",
-        "ASYNC221,B905,C901,PLW1514",
+        "ASYNC221,B905,C901,PLW1510,BLE001,PLW1514",
         "--output-format",
         "json",
         *files,
@@ -145,6 +145,7 @@ def javascript_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
     if not files:
         return
     rules = [
+        "@typescript-eslint/no-floating-promises",
         "@typescript-eslint/no-misused-promises",
         "@typescript-eslint/no-non-null-assertion",
         "@typescript-eslint/no-unnecessary-type-assertion",
@@ -157,14 +158,23 @@ def javascript_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
     if root != Path.cwd():
         for folder in ["node_modules", "code-review-graph-vscode/node_modules"]:
             (root / folder).symlink_to(Path.cwd() / folder, target_is_directory=True)
-    for typed in (True, False):
-        selected = [f for f in files if f.endswith(".ts") == typed]
-        if selected:
-            yield from eslint(root, selected, rules if typed else ["complexity"])
+    # Parser samples are outside the extension's type program.
+    typed = [f for f in files if f.startswith("./code-review-graph-vscode/") and f.endswith(".ts")]
+    other = sorted(set(files) - set(typed))
+    if typed:
+        yield from eslint(root, typed, rules)
+    if other:
+        yield from eslint(root, other, ["complexity"])
 
 
 def eslint(root: Path, files: list[str], rules: list[str]) -> Iterator[Diagnostic]:
     config = Path.cwd() / "ci/lint/eslint.config.mjs"
+    settings: dict[str, object] = {rule: "error" for rule in rules}
+    promises = "@typescript-eslint/no-floating-promises"
+    if promises in rules:
+        # node:test owns the promise returned by suite and test registration.
+        registration = {"from": "package", "package": "node:test", "name": ["describe", "it"]}
+        settings[promises] = ["error", {"allowForKnownSafeCalls": [registration]}]
     result = output(
         root,
         Path.cwd() / "node_modules/.bin/eslint",
@@ -173,7 +183,7 @@ def eslint(root: Path, files: list[str], rules: list[str]) -> Iterator[Diagnosti
         "--format",
         "json",
         "--rule",
-        json.dumps({rule: "error" for rule in rules}),
+        json.dumps(settings),
         *files,
     )
     for report in json.loads(result):
@@ -207,7 +217,7 @@ def rust_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
             "--",
             *flags,
         ]
-        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE)
+        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
         yield from clippy_messages(result.stdout, manifest, rules)
         result.check_returncode()
 
@@ -238,7 +248,10 @@ def main() -> None:
     print(f"Lint baseline: {base}", flush=True)
     check_clones(base)
     report = subprocess.run(
-        ["complexipy", "--diff", base, "-mx", "15", "--failed", "."], text=True, stdout=subprocess.PIPE
+        ["complexipy", "--diff", base, "-mx", "15", "--failed", "."],
+        text=True,
+        stdout=subprocess.PIPE,
+        check=False,
     )
     if report.returncode:
         raise SystemExit(report.stdout or "complexipy failed")
