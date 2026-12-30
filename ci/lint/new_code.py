@@ -212,7 +212,7 @@ def rust_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
             manifest,
             "--message-format=json",
             "--target-dir",
-            Path.cwd() / Path(manifest).parent / "target",
+            root / Path(manifest).parent / "target",
             *options,
             "--",
             *flags,

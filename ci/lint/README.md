@@ -8,6 +8,10 @@ Use `LINT_BASE=HEAD^ make lint-all` to replay a single commit. Fetch the base fi
 
 ## New code
 
+Base and working-tree Clippy runs use separate build directories. Sharing a
+target directory can replay diagnostics for a different revision. The first
+comparison on a Rust change can take longer to compile.
+
 Typed checks use the VS Code extension project. Parser samples keep syntax and
 complexity checks only. The floating-promise rule permits suite and test
 registration through `describe` and `it` from `node:test`. New unhandled
