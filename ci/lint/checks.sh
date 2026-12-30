@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+python3 ci/lint/pins.py
+
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 
 actionlint -shellcheck= -pyflakes=
 
 git ls-files -z -- '*.md' | xargs -0 npx --yes markdownlint-cli@0.50.1 --config ci/lint/markdown.json
+# The upstream attribution document links to its own source tree.
+git ls-files -z -- '*.md' ':!rust/grammar-pack/UPSTREAM.md' | xargs -0 lychee --offline --include-fragments --no-progress
 
 git ls-files -z -- '*.sh' '.beads/hooks/*' 'rust/assets/install/git-hooks/*' ':!tests/fixtures/**' |
   while IFS= read -r -d '' file; do
