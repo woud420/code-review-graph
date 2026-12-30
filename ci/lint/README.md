@@ -17,6 +17,13 @@ complexity checks only. The floating-promise rule permits suite and test
 registration through `describe` and `it` from `node:test`. New unhandled
 promises in the callbacks or extension still fail.
 
+Run the comparison regressions after installing the lint tools.
+They use temporary Git repositories and the real Ruff, ESLint and Clippy binaries.
+
+```sh
+PATH="$PWD/ci/lint/.tools/bin:$PATH" python3 -m unittest discover -s ci/lint
+```
+
 - jscpd compares production clones with the merge base at five lines and 50 tokens.
   Test trees, fixture directories, dependencies and build output are excluded.
 - `new_code.py` matches diagnostics by path, rule and source line text, keeping repeated occurrences. A moved line keeps its allowance. Editing that line can require fixing an existing finding.
