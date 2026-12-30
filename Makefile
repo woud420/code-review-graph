@@ -43,6 +43,7 @@ static-checks:
 lint-all: lint static-checks
 	npm run lint --prefix code-review-graph-vscode
 	deslop-please --lang rust --all-features --ignore tangle,field-leak,shallow-module,wide-directory,long-file,time-in-test
+	python3 ci/lint/new_code.py
 
 check: lint typecheck test
 
