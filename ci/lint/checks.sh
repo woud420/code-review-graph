@@ -2,6 +2,7 @@
 set -euo pipefail
 
 python3 ci/lint/pins.py
+python3 -B -m unittest discover -s ci/lint -p test_production.py
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
