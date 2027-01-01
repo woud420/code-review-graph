@@ -26,6 +26,9 @@
 
 ### Added
 
+- Lint now rejects new production unwraps, expects, process exits and stdout
+  writes while allowing test-only helpers to use their existing assertions.
+
 - Native releases for Apple Silicon and x86-64 Linux are available through
   `brew install woud420/tap/code-review-graph`. Versioned native tags run
   the full compatibility gate before publishing the archives and checksums.

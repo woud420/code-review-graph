@@ -33,6 +33,17 @@ PATH="$PWD/ci/lint/.tools/bin:$PATH" python3 -m unittest discover -s ci/lint
 - Lychee checks all tracked Markdown offline, except the copied `rust/grammar-pack/UPSTREAM.md`.
 - Ruff checks `ASYNC221`, `B905`, `C901`, `PLW1510`, `BLE001`, `PLW1514`.
 
+## Production Rust diagnostics
+
+The normal library and binary builds compare `unwrap_used`, `expect_used`, `print_stdout`, `exit` with the base.
+New occurrences fail even when an identical line already exists. Existing calls
+can move within their file. Test helpers, integration tests and examples keep the
+existing all-target checks. Prefer returning an error or handling it explicitly.
+Document exceptional invariants and intentional output at the narrowest site.
+
+Run `python3 -m unittest discover -s ci/lint -p test_production.py` to exercise
+the comparison with a temporary crate, including an added test file.
+
 ## Updating tools
 
 Update every platform row in `tools.lock` from the same upstream release.

@@ -97,11 +97,14 @@ def compare(base: str) -> None:
         path.endswith((".py", ".ts", ".mjs", ".js", ".rs", "Cargo.toml", "Cargo.lock")) for path in changed
     ):
         return
+    # Rust diagnostics cover whole crates. An addition or deletion must trigger
+    # both scans, even when no changed Rust path exists in one revision.
+    rust = {p for p in changed if p.endswith((".rs", "Cargo.toml", "Cargo.lock"))}
     with tempfile.TemporaryDirectory() as folder:
         old = Path(folder).resolve()
         snapshot(base, old)
-        before = findings(old, {path for path in changed if (old / path).is_file()})
-    after = findings(Path.cwd(), {path for path in changed if Path(path).is_file()})
+        before = findings(old, rust | {path for path in changed if (old / path).is_file()})
+    after = findings(Path.cwd(), rust | {path for path in changed if Path(path).is_file()})
     errors = []
     for key, entries in after.items():
         path, code, _ = key
@@ -198,28 +201,35 @@ def eslint(root: Path, files: list[str], rules: list[str]) -> Iterator[Diagnosti
 def rust_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
     if not any(path.endswith((".rs", "Cargo.toml", "Cargo.lock")) for path in paths):
         return
+    # Cargo defaults to libraries and binaries, excluding test-only code.
+    production = [
+        "clippy::unwrap_used",
+        "clippy::expect_used",
+        "clippy::print_stdout",
+        "clippy::exit",
+    ]
     rules = ["clippy::cognitive_complexity", "clippy::let_underscore_must_use", "clippy::unused_result_ok"]
-    flags = [flag for rule in rules for flag in ("-W", rule)]
     for manifest, options in [("Cargo.toml", ["--workspace", "--all-features"])]:
         if not (root / manifest).exists():
             continue
-        command = [
-            "cargo",
-            "clippy",
-            "--locked",
-            "--all-targets",
-            "--manifest-path",
-            manifest,
-            "--message-format=json",
-            "--target-dir",
-            root / Path(manifest).parent / "target",
-            *options,
-            "--",
-            *flags,
-        ]
-        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
-        yield from clippy_messages(result.stdout, manifest, rules)
-        result.check_returncode()
+        for selected, targets in [(rules, ["--all-targets"]), (production, [])]:
+            command = [
+                "cargo",
+                "clippy",
+                "--locked",
+                *targets,
+                "--manifest-path",
+                manifest,
+                "--message-format=json",
+                "--target-dir",
+                root / Path(manifest).parent / "target",
+                *options,
+                "--",
+                *(flag for rule in selected for flag in ("-W", rule)),
+            ]
+            result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
+            yield from clippy_messages(result.stdout, manifest, selected)
+            result.check_returncode()
 
 
 def clippy_messages(report: str, manifest: str, rules: list[str]) -> Iterator[Diagnostic]:
