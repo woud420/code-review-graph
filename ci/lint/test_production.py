@@ -32,7 +32,8 @@ class ProductionPolicy(unittest.TestCase):
             path = Path(".")
             path.joinpath("src").mkdir(parents=True)
             path.joinpath("Cargo.toml").write_text(
-                '[package]\nname="probe"\nversion="0.1.0"\nedition="2021"\n',
+                '[package]\nname="probe"\nversion="0.1.0"\nedition="2021"\n'
+                '[features]\nsvg=[]\n',
                 encoding="utf-8",
             )
             source = path / "src/lib.rs"
@@ -54,15 +55,18 @@ class ProductionPolicy(unittest.TestCase):
                 encoding="utf-8",
             )
             compare(base)
-            source.write_text(
-                SAMPLE + SAMPLE.replace("fn read", "fn extra"), encoding="utf-8"
-            )
-            with self.assertRaises(SystemExit) as failure:
-                compare(base)
-            for rule in (
-                "unwrap_used",
-                "expect_used",
-                "print_stdout",
-                "exit",
-            ):
-                self.assertIn(f"clippy::{rule}", str(failure.exception))
+            for gate in ('#[cfg(feature = "svg")]\n', '#[cfg(not(feature = "svg"))]\n'):
+                with self.subTest(gate=gate):
+                    source.write_text(
+                        SAMPLE + gate + SAMPLE.replace("fn read", "fn extra"),
+                        encoding="utf-8",
+                    )
+                    with self.assertRaises(SystemExit) as failure:
+                        compare(base)
+                    for rule in (
+                        "unwrap_used",
+                        "expect_used",
+                        "print_stdout",
+                        "exit",
+                    ):
+                        self.assertIn(f"clippy::{rule}", str(failure.exception))

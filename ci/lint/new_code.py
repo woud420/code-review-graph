@@ -209,30 +209,34 @@ def rust_checks(root: Path, paths: set[str]) -> Iterator[Diagnostic]:
         "clippy::exit",
     ]
     rules = ["clippy::cognitive_complexity", "clippy::let_underscore_must_use", "clippy::unused_result_ok"]
-    for manifest, options in [("Cargo.toml", ["--workspace", "--all-features"])]:
-        if not (root / manifest).exists():
-            continue
-        for selected, targets in [(rules, ["--all-targets"]), (production, [])]:
-            command = [
-                "cargo",
-                "clippy",
-                "--locked",
-                *targets,
-                "--manifest-path",
-                manifest,
-                "--message-format=json",
-                "--target-dir",
-                root / Path(manifest).parent / "target",
-                *options,
-                "--",
-                *(flag for rule in selected for flag in ("-W", rule)),
-            ]
-            result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
-            yield from clippy_messages(result.stdout, manifest, selected)
-            result.check_returncode()
+    if not (root / "Cargo.toml").exists():
+        return
+    # Default builds include fallbacks that all-features builds compile out.
+    for selected, targets in [
+        (rules, ["--all-targets", "--all-features"]),
+        (production, []),
+        (production, ["--all-features"]),
+    ]:
+        command = [
+            "cargo",
+            "clippy",
+            "--locked",
+            "--workspace",
+            *targets,
+            "--message-format=json",
+            "--target-dir",
+            root / "target",
+            "--",
+            *(flag for rule in selected for flag in ("-W", rule)),
+        ]
+        result = subprocess.run(command, cwd=root, text=True, stdout=subprocess.PIPE, check=False)
+        mode = "all-features" if "--all-features" in targets else "default"
+        for path, line, rule, message in clippy_messages(result.stdout, selected):
+            yield path, line, f"{rule} {mode}", message
+        result.check_returncode()
 
 
-def clippy_messages(report: str, manifest: str, rules: list[str]) -> Iterator[Diagnostic]:
+def clippy_messages(report: str, rules: list[str]) -> Iterator[Diagnostic]:
     for row in report.splitlines():
         record = json.loads(row)
         if record["reason"] != "compiler-message":
@@ -243,8 +247,7 @@ def clippy_messages(report: str, manifest: str, rules: list[str]) -> Iterator[Di
         rule = (message["code"] or {}).get("code")
         if rule in rules:
             span = next(span for span in message["spans"] if span["is_primary"])
-            path = str(Path(manifest).parent / span["file_name"])
-            yield path, span["line_start"], rule, message["message"]
+            yield span["file_name"], span["line_start"], rule, message["message"]
 
 
 def diagnostics(root: Path, paths: set[str]) -> Iterator[Diagnostic]:

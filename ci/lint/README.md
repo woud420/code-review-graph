@@ -35,7 +35,9 @@ PATH="$PWD/ci/lint/.tools/bin:$PATH" python3 -m unittest discover -s ci/lint
 
 ## Production Rust diagnostics
 
-The normal library and binary builds compare `unwrap_used`, `expect_used`, `print_stdout`, `exit` with the base.
+Library and binary builds compare `unwrap_used`, `expect_used`, `print_stdout`
+and `exit` with the base. Lint checks the default and all-features configurations
+separately so it covers fallback implementations as well as optional providers.
 New occurrences fail even when an identical line already exists. Existing calls
 can move within their file. Test helpers, integration tests and examples keep the
 existing all-target checks. Prefer returning an error or handling it explicitly.
